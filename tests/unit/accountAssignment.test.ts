@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { buildAutoAssignmentPlan } from '../../src/utils/autoAssignment';
 import { buildManualAssignmentOptions } from '../../src/utils/accountAssignment';
-import type { Account } from '../../src/types';
+import type { Account, Task } from '../../src/types';
 
 const NOW = new Date('2026-08-24T10:00:00.000Z').getTime();
 
@@ -33,4 +34,17 @@ describe('手动指派账号选项', () => {
     expect(options[0].label).toContain('Dola');
     expect(options[1].automaticBlockReason).toContain('额度不足');
   });
+});
+
+it('自动指派忽略 Dola，即使该账号已置顶', () => {
+  const task: Task = {
+    id: 'task', prompt: 'demo', assignedAccountId: null, status: 'queued', mode: 'chat',
+    result: null, outputs: [], createdAt: '2026-12-05', updatedAt: '2026-12-05',
+  };
+  const manual = account({ id: 'manual', platform: 'dola', pinned: true });
+  expect(buildAutoAssignmentPlan([task], [], [manual], NOW)).toEqual({
+    assignments: [], unassignedTaskIds: ['task'],
+  });
+  expect(buildAutoAssignmentPlan([task], [], [manual, account({ id: 'auto' })], NOW).assignments)
+    .toEqual([{ taskId: 'task', accountId: 'auto' }]);
 });

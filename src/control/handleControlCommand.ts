@@ -1,4 +1,5 @@
 import type { Task, TaskStatus } from '../types';
+import { DOLA_MANUAL_LABEL } from '../utils/dolaManual';
 
 export interface RendererControlCommand {
   commandId: string;
@@ -31,6 +32,7 @@ function result(commandId: string, ok: boolean, code: string, accepted = false):
 
 export function classifyControlRejection(message: string | null): string {
   if (!message) return 'ACTION_REJECTED';
+  if (message === DOLA_MANUAL_LABEL) return 'PLATFORM_NOT_VERIFIED';
   if (message.includes('调度已暂停')) return 'SCHEDULER_PAUSED';
   if (message.includes('未指派账号') || message.includes('尚未指派账号')) return 'ACCOUNT_REQUIRED';
   if (message.includes('依赖')) return 'DEPENDENCY_NOT_READY';

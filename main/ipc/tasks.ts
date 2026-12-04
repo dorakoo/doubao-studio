@@ -5,6 +5,8 @@
  */
 
 import { ipcMain, dialog, session } from 'electron';
+import { stat } from 'node:fs/promises';
+import { extname, isAbsolute } from 'node:path';
 import { readJSON, writeJSON } from '../utils/store';
 import { normalizeTasks, normalizeDownloadJobs } from '../utils/persistenceNormalization';
 import { validateDownloadResponse, classifyDownloadException } from '../utils/downloadValidation';
@@ -27,6 +29,9 @@ import type {
   DownloadJob,
   TaskAddParams,
   TaskAssignParams,
+  TaskRecordDolaResultParams,
+  DolaManualResult,
+  Account,
   TaskUpdateStatusParams,
   TaskUpdateRuntimeParams,  TaskSetQualityVerdictParams,
   TaskAcquireLockParams,
@@ -362,7 +367,7 @@ export async function downloadArtifactForLocalControl(
 
 const TASK_IPC_CHANNELS = [
   'tasks:list', 'tasks:add', 'tasks:assign', 'tasks:updateStatus', 'tasks:update',
-  'tasks:delete', 'tasks:retry', 'tasks:batchPause', 'tasks:updateRuntime', 'tasks:setQualityVerdict',
+  'tasks:delete', 'tasks:retry', 'tasks:batchPause', 'tasks:updateRuntime', 'tasks:setQualityVerdict', 'tasks:recordDolaResult',
   'tasks:acquireLock', 'tasks:renewLock', 'tasks:importCsv', 'tasks:releaseLock',
   'tasks:getCompletedOutputs', 'tasks:selectImages', 'tasks:selectAudio',
   'tasks:readFileAsBase64', 'tasks:downloadOutputs', 'tasks:downloadPublicShareMedia', 'tasks:listDownloads',
@@ -467,6 +472,51 @@ export function registerTaskIPC(): () => void {
       return taskService.assign(params);
     }
   );
+
+  ipcMain.handle('tasks:recordDolaResult', async (_event, params: TaskRecordDolaResultParams): Promise<{
+    success: boolean; task?: Task; error?: string;
+  }> => {
+    const isDola = (): boolean => readJSON<Account[]>('accounts.json', []).some(
+      (account) => account.id === params.accountId && account.platform === 'dola',
+    );
+    const task = taskService.getTasks();
+    const current = task.success && task.data.find((item) => item.id === params.taskId);
+    if (!isDola() || !current || current.assignedAccountId !== params.accountId || current.updatedAt !== params.expectedUpdatedAt) {
+      return { success: false, error: '任务或 Dola 账号已经变化，请重新打开详情' };
+    }
+    let result: DolaManualResult;
+    if (current.mode === 'chat') {
+      const text = typeof params.text === 'string' ? params.text.trim() : '';
+      if (!text) return { success: false, error: '请先粘贴对话结果' };
+      result = { kind: 'chat', text };
+    } else if (current.mode === 'image' || current.mode === 'video') {
+      const extensions = current.mode === 'image' ? ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'] : ['mp4', 'webm', 'mov', 'm4v'];
+      try {
+        const selected = await dialog.showOpenDialog({
+          title: '选择从 Dola 下载的本地文件',
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: current.mode === 'image' ? '图片' : '视频', extensions }],
+        });
+        if (selected.canceled || !selected.filePaths.length) return { success: false };
+        const files = [...new Set(selected.filePaths)];
+        for (const file of files) {
+          if (!isAbsolute(file) || !extensions.includes(extname(file).slice(1).toLowerCase())) {
+            return { success: false, error: '所选文件类型与任务模式不匹配' };
+          }
+          const info = await stat(file);
+          if (!info.isFile() || info.size === 0) return { success: false, error: '所选文件不存在或内容为空' };
+        }
+        result = { kind: current.mode, files };
+      } catch {
+        return { success: false, error: '无法读取所选文件，请检查文件是否可访问' };
+      }
+    } else {
+      return { success: false, error: 'Dola 手动任务支持对话、图片和视频' };
+    }
+    if (!isDola()) return { success: false, error: 'Dola 账号已不存在' };
+    const saved = taskService.recordDolaResult(params, result);
+    return saved.success ? { success: true, task: saved.data } : saved;
+  });
 
   // ---- 更新任务状态 ----
   ipcMain.handle(

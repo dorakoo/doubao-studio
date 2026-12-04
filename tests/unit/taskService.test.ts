@@ -17,6 +17,39 @@ function fixture(initial: Task[] = []) {
   return { service, stored: () => stored };
 }
 
+describe('Dola 本地结果登记', () => {
+  it.each([
+    { kind: 'chat', text: '手动从官方网页复制的内容' },
+    { kind: 'image', files: ['C:/DolaDownloads/image.webp'] },
+    { kind: 'video', files: ['C:/DolaDownloads/video.mp4'] },
+  ] as const)('登记 $kind 仅写本地结果并保留明确的手动来源', (output) => {
+    const item: Task = { ...base('t1'), assignedAccountId: 'dola-1', mode: output.kind, executionIntent: 'armed' };
+    const { service, stored } = fixture([item]);
+    const command = { taskId: 't1', accountId: 'dola-1', expectedUpdatedAt: 'old' };
+    const result = output.kind === 'chat' ? output : { ...output, files: [...output.files] };
+    expect(service.recordDolaResult(command, result).success).toBe(true);
+    expect(stored()[0]).toMatchObject({
+      status: 'done', executionIntent: 'hold', dolaManualResult: result, outputs: [], artifacts: [], result: null,
+    });
+    expect(service.recordDolaResult(command, result).success).toBe(false);
+    const diagnostic = service.buildTaskDiagnostics();
+    expect(diagnostic.success && diagnostic.data[0].dolaManualResult).toBeUndefined();
+  });
+
+  it('拒绝过期界面、跨账号、运行中及不匹配的结果', () => {
+    const item: Task = { ...base('t1'), assignedAccountId: 'dola-1' };
+    const { service, stored } = fixture([item]);
+    const command = { taskId: 't1', accountId: 'dola-1', expectedUpdatedAt: 'old' };
+    const video = { kind: 'video', files: ['file.mp4'] } as const;
+    expect(service.recordDolaResult({ ...command, expectedUpdatedAt: 'stale' }, { ...video, files: [...video.files] }).success).toBe(false);
+    expect(service.recordDolaResult({ ...command, accountId: 'other' }, { ...video, files: [...video.files] }).success).toBe(false);
+    expect(service.recordDolaResult(command, { kind: 'chat', text: '错误模式' }).success).toBe(false);
+    expect(stored()[0]).toEqual(item);
+    const running = fixture([{ ...item, status: 'generating' }]);
+    expect(running.service.recordDolaResult(command, { ...video, files: [...video.files] }).success).toBe(false);
+  });
+});
+
 describe('TaskService 核心用例', () => {
   it('过滤空提示词并创建规范任务', () => {
     const { service, stored } = fixture();

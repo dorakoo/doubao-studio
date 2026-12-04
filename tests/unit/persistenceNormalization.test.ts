@@ -191,6 +191,8 @@ describe('normalizeAccounts', () => {
     const dola = { ...makeValidAccount(), id: 'acc-dola', platform: 'dola' as const };
     const result = normalizeAccounts([legacy, dola], NOW);
     expect(result.data.map((account) => account.platform)).toEqual(['doubao', 'dola']);
+    expect(result.data[0].seedanceQuota).toBeDefined();
+    expect(result.data[1].seedanceQuota).toBeUndefined();
   });
 
   it('缺失 partition 时从 id 生成', () => {

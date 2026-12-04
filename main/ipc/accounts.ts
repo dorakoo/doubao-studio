@@ -196,13 +196,13 @@ export function registerAccountIPC(): () => void {
           partition: `account_${uuidv4().slice(0, 8)}`,
           status: 'idle',
           pinned: false,
-          seedanceQuota: {
+          seedanceQuota: platform === 'doubao' ? {
             date: localDateKey(),
             usedUnits: 0,
             estimatedTotalUnits: DEFAULT_SEEDANCE_DAILY_UNITS,
             exhausted: false,
             updatedAt: new Date().toISOString(),
-          },
+          } : undefined,
           health: {
             loginState: 'unknown',
             verificationRequired: false,
@@ -215,8 +215,8 @@ export function registerAccountIPC(): () => void {
           updatedAt: new Date().toISOString(),
         };
 
-        // 预创建独立 Session
-        getSessionForAccount(newAccount.id, newAccount.partition, platform);
+        // 只有豆包内嵌网页需要新建 Session。保留 Dola 的 partition 字段以兼容历史记录。
+        if (platform === 'doubao') getSessionForAccount(newAccount.id, newAccount.partition, platform);
 
         accounts.push(newAccount);
         if (!saveAccounts(accounts)) {
@@ -463,6 +463,7 @@ export function registerAccountIPC(): () => void {
       const accounts = loadAccounts();
       const account = accounts.find((item) => item.id === params.id);
       if (!account) return { success: false };
+      if (account.platform === 'dola') return { success: false, error: 'Dola 额度以官方网页显示为准' };
       normalizeQuota(account);
       const updatedAt = new Date().toISOString();
       account.seedanceQuota = applyVideoQuotaAction(account.seedanceQuota!, params.action, params.units, updatedAt);

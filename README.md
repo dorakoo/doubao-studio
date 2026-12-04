@@ -6,7 +6,7 @@
 
 把提示词、素材、账号、队列、网页生成、产物绑定与下载，连接成一条可追踪、可暂停、可恢复的生产链。
 
-[![Source Version](https://img.shields.io/badge/source-2.3.8-6d5dfc)](CHANGELOG.md)
+[![Source Version](https://img.shields.io/badge/source-2.3.9-6d5dfc)](CHANGELOG.md)
 [![Latest Release](https://img.shields.io/github/v/release/dorakoo/doubao-studio?label=release)](https://github.com/dorakoo/doubao-studio/releases/latest)
 [![CI](https://github.com/dorakoo/doubao-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/dorakoo/doubao-studio/actions/workflows/ci.yml)
 [![Electron](https://img.shields.io/badge/Electron-33-47848f?logo=electron)](https://www.electronjs.org/)
@@ -24,7 +24,7 @@
 
 | 渠道 | 当前状态 |
 | --- | --- |
-| 当前源码 | `2.3.8`；四包集成：执行意图安全、原会话定位、本机指派/产物下载、依赖与下载收口 |
+| 当前源码 | `2.3.9`；Dola 网页手动交接、豆包新版入口和推广弹窗适配 |
 | GitHub Release | [`v2.3.8`](https://github.com/dorakoo/doubao-studio/releases/tag/v2.3.8) |
 | 自动化验收 | `main` 每次推送由 Windows CI 执行统一 `pnpm run validate` |
 
@@ -60,7 +60,7 @@
 | 人工质量裁决 | 非法质量标签整体拒绝；非法或缺失 `decidedAt` 整体丢弃，不补当前时间 | 在任务详情按合法标签裁决；历史非法时间不会被“修成现在” |
 
 > [!WARNING]
-> Dola 仍未完成真实端到端验收。本机指派/下载对未验证平台返回 `PLATFORM_NOT_VERIFIED`，不得写成生产可用。
+> Dola 使用官方网页手动处理。本机自动执行、指派和平台下载继续返回 `PLATFORM_NOT_VERIFIED`。
 
 ### 生产连续性
 
@@ -78,7 +78,7 @@
 - **受理后可靠观察**：平台明确受理后持久化原会话定位、观察租约和产物游标；应用重启继续观察同一会话，不新建会话或重复发送。
 - **跨账号流水线**：`all_accepted` 允许前序已受理并建立观察后释放不同账号后继；同账号后继仍保持串行，避免串单。
 - **素材授权弹窗接管**：人工确认可能直接触发平台提交时，工作室只进行状态回读和产物跟踪，不再次点击发送。
-- **推广弹窗白名单处理**：只自动关闭已识别的“下载电脑版 / 使用完整功能”推广弹窗，优先点击“下次提醒我”；登录、人机验证、额度、素材授权和未知弹窗一律不误关。
+- **推广弹窗白名单处理**：只自动关闭已识别的两种下载电脑版推广弹窗，旧版优先点击“下次提醒我”；登录、人机验证、额度、素材授权和未知弹窗一律不误关。
 
 ### 批量生产与额度
 
@@ -86,10 +86,13 @@
 - **CSV CLI 导入**：无桌面操作时，可通过唯一显式写入命令复用 `TaskService.importCsv()`；文件在导入期间漂移会 fail-closed。
 - **额度感知调度**：默认按每个账号每天 6 个免费额度单位、每 5 秒视频 1 单位估算；平台明确提示耗尽后立即把当日预测剩余归零并安全改派。
 - **自然日刷新**：按运行机器本地时区每日 00:00 刷新预测额度并重新处理等待队列。
-- **Dola 兼容边界**：账号、Session 和调度模型不写死显示名称；实际页面能力仍需通过兼容性自检，未确认控件时保持 fail-closed。
+### Dola 网页手动任务
 
-> [!WARNING]
-> **Dola 当前尚未验证可用性。** 现阶段只完成账号平台字段、独立 Session/URL 边界和 CSV 中 `dola:账号名` 的匹配支持；真实登录、对话/图片/视频提交、生成等待、产物绑定与下载尚未完成端到端人工验收。请勿把 Dola 标记理解为生产可用承诺。
+1. 新建 Dola 账号，为对话、图片或视频任务指派该账号。CSV 可用 `dola:账号名` 消歧。
+2. 在任务卡点击「手动处理」，打开 Dola 官方网页并核对浏览器中的账号。复制提示词，在网页上传所需素材并提交。
+3. 对话结果复制回任务详情。图片和视频通过页面自带功能下载后，在原任务选择本地文件并登记完成。工作室记录所选路径，移动文件时需要自行保留其位置。
+
+Dola 免费额度、重置时点和可选时长以已登录账号的官方界面为准，工作室不会套用豆包估算。Dola 的平台自动化仍处于关闭状态。验收情况见 [双平台调查与验收记录](docs/PLATFORM_COMPATIBILITY.md)。
 
 ### 交互体验
 

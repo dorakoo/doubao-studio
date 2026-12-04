@@ -162,6 +162,10 @@ function localDateKeyFromISO(isoNow: string): string {
  * 直接修改传入的 account 对象（内部使用，由 normalizeAccounts 在深拷贝上调用）。
  */
 export function normalizeAccountQuota(account: Account, now: string): void {
+  if (account.platform === 'dola') {
+    account.seedanceQuota = undefined;
+    return;
+  }
   const today = localDateKeyFromISO(now);
   const quota = account.seedanceQuota;
 
@@ -657,6 +661,18 @@ function normalizeTaskObject(raw: Record<string, unknown>, defaultProjectId: str
 
   // 产物
   task.outputs = asStringArray(raw.outputs);
+
+  const manual = raw.dolaManualResult;
+  task.dolaManualResult = undefined;
+  if (raw.status === 'done' && isObject(manual) && manual.kind === task.mode) {
+    if (manual.kind === 'chat') {
+      const text = asNonEmptyString(manual.text);
+      if (text) task.dolaManualResult = { kind: 'chat', text };
+    } else if (manual.kind === 'image' || manual.kind === 'video') {
+      const files = asStringArray(manual.files);
+      if (files.length) task.dolaManualResult = { kind: manual.kind, files };
+    }
+  }
 
   // artifacts 归一化
   const artifactResult = normalizeArtifacts(raw.artifacts, task.mode, now);

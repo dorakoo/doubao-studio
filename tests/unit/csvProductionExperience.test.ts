@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import type { Account, Task } from '../../src/types';
 import { decideCsvDrop } from '../../src/utils/csvDrop';
 import { isUploadSnapshotReady, nextStableUploadCount } from '../../src/utils/uploadReadiness';
@@ -10,7 +11,7 @@ import { applyVideoQuotaAction, localDateKey } from '../../main/utils/videoQuota
 import { createWritableFileTaskStore, runCli } from '../../main/cli/doubaoCliEntry';
 import { millisecondsUntilNextLocalMidnight } from '../../src/utils/dailyReset';
 import { chooseDesktopDownloadPromotionAction, isDesktopDownloadPromotionText } from '../../src/utils/promotionalPopup';
-import { dismissKnownDesktopDownloadPromotion } from '../../src/utils/doubaoBridge';
+import { clickAITab, dismissKnownDesktopDownloadPromotion } from '../../src/utils/doubaoBridge';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'doubao-csv-experience-')); });
@@ -107,6 +108,33 @@ describe('下载电脑版推广弹窗白名单清障', () => {
     expect(events).toHaveLength(3);
   });
 
+  it.each([
+    ['下载电脑版 新用户领 30 天订阅权益', 'dismissed', 1],
+    ['素材授权确认', 'none', 0],
+  ])('只有新版推广的指定关闭按钮可用（%s）', async (title, expected, clicks) => {
+    let closed = 0;
+    const bounds = (): { width: number; height: number } => ({ width: 50, height: 30 });
+    const heading = { innerText: title, getBoundingClientRect: bounds };
+    const close = {
+      innerText: '', getAttribute: (name: string) => name === 'aria-label' ? '关闭' : null,
+      getBoundingClientRect: bounds, click: () => { closed += 1; },
+    };
+    const dialog = {
+      getBoundingClientRect: bounds,
+      querySelectorAll: (selector: string) => selector === 'button' ? [close] : [heading],
+    };
+    const webview = {
+      executeJavaScript: async (code: string) => runInNewContext(code, {
+        document: { querySelectorAll: (selector: string) => selector.startsWith('[role="dialog"]') && !closed ? [dialog] : [] },
+        window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+      }),
+      loadURL: () => {},
+      getURL: () => 'https://www.doubao.com/chat/',
+    };
+    expect(await dismissKnownDesktopDownloadPromotion(webview)).toBe(expected);
+    expect(closed).toBe(clicks);
+  });
+
   it('页面没有白名单弹窗时零点击', async () => {
     const events: unknown[] = [];
     const webview = {
@@ -162,5 +190,48 @@ describe('额度耗尽恢复与每日零点刷新', () => {
   it('打开软件后会准确调度到下一个本地 00:00', () => {
     expect(millisecondsUntilNextLocalMidnight(new Date(2026, 7, 27, 23, 59, 59, 500))).toBe(500);
     expect(millisecondsUntilNextLocalMidnight(new Date(2026, 7, 28, 0, 0, 0))).toBe(24 * 60 * 60 * 1000);
+  });
+});
+
+describe('豆包图片入口回读', () => {
+  it.each([
+    ['图片生成', true],
+    ['图像生成', true],
+    ['图片生成', false],
+  ])('点击 %s 后，实际选中状态为 %s 时才成功', async (label, mounted) => {
+    let clicks = 0;
+    let active = '对话';
+    let now = 0;
+    const bounds = (): { left: number; top: number; width: number; height: number } =>
+      ({ left: 300, top: 350, width: 70, height: 35 });
+    class FakeMouseEvent {
+      constructor(readonly type: string) {}
+    }
+    const entry = {
+      innerText: label, tagName: 'BUTTON', getBoundingClientRect: bounds, closest: () => ({}),
+      dispatchEvent: (event: FakeMouseEvent) => {
+        if (event.type === 'click') {
+          clicks += 1;
+          if (mounted) active = label;
+        }
+      },
+    };
+    const webview = {
+      executeJavaScript: async (code: string) => runInNewContext(code, {
+        document: {
+          querySelector: () => null,
+          querySelectorAll: (selector: string) => selector.includes('[aria-selected') ?
+            [{ innerText: active, getBoundingClientRect: bounds }] : [entry],
+        },
+        window: { innerHeight: 900, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+        MouseEvent: FakeMouseEvent,
+        Date: { now: () => now },
+        setTimeout: (callback: () => void, ms: number) => { now += ms; callback(); },
+      }),
+      loadURL: () => {},
+      getURL: () => 'https://www.doubao.com/chat/',
+    };
+    expect(await clickAITab(webview, 'image')).toBe(mounted);
+    expect(clicks).toBe(1);
   });
 });

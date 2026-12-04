@@ -128,10 +128,14 @@ export function classifyAccountAvailability(
     return result('login_required', 'login_required', '账号需要重新登录，登录完成后请重新检测', checkedAt, source);
   }
 
+  if (evidence.platform === 'dola') {
+    return result('unknown', 'manual_workflow', '请在 Dola 官方网页核对登录状态', checkedAt, source);
+  }
+
   if (evidence.hasUsableEditor) {
     // 豆包匿名页也提供输入框，“登录”按钮却可能在 SPA 启动后数秒才出现。
     // Doubao 必须同时看到已登录导航证据，否则保持 unknown 等待稳定化复检。
-    if (evidence.platform === 'doubao' && !evidence.hasAuthenticatedControl) {
+    if (!evidence.hasAuthenticatedControl) {
       return result('unknown', 'authentication_unconfirmed', '已看到输入区，但尚未确认登录身份，正在自动复检', checkedAt, source);
     }
     return result('ready', 'ready', '账号页面正常，可执行自动化', checkedAt, source);

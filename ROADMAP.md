@@ -45,7 +45,7 @@ Desktop UI / CLI / MCP Server / HTTP API / Third-party Agent
 | 2.4 工作流与融合 | 未开始 | CSV 依赖批次提供基础 DAG 语义 | 正式 Workflow Manifest、Webhook、连接器和插件权限模型 |
 | 3.0 平台化 | 未开始 | 无 | SQLite、Controller/Worker、团队权限与远程 API |
 
-> Dola 仅完成数据字段、Session/URL 边界和 CSV 账号消歧接线，真实登录、提交、生成、产物和下载端到端可用性尚未验证，不计入已交付 Provider。
+> 2.3.9 候选新增 Dola 网页手动交接与本地结果登记。Dola 自动 Provider 仍待平台接入授权及真实端到端验证。
 
 ## 版本路线
 
@@ -172,7 +172,7 @@ Agent 接入前必须稳定以下对象，建议使用 TypeScript 定义并生�
 4. 建立可查询的账号可用性与 `action_required` 公共投影，并为现有 `--local-control` 补稳定客户端；平台写操作继续 fail-closed。
 5. 为 CSV 导入补可视化字段映射和导入前检查；当前按钮、拖放与受控 CLI 继续共用 `TaskService.importCsv()`。
 6. 批次安全清理、CSV 幂等导入、事件订阅和资产导入协议分别独立开包。
-7. Dola 只有边界接线，未完成真实端到端验收；在独立冻结包通过前不得标记为可用。
+7. Dola 网页手动交接与自动 Provider 各自验收，记录站点能力、账号限制及真实生成和下载证据。
 8. 2.4 工作流、连接器和远程 Worker 继续延期，避免在 Core/Adapter 未稳定前扩大分布式面。
 
 ## 暂缓事项

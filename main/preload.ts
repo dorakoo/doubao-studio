@@ -5,7 +5,7 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ElectronAPI, Account, AccountAvailability, AccountPlatform, Task, GenerationMode, TaskExecutionIntent } from '@doubao-studio/contracts';
+import type { ElectronAPI, Account, AccountAvailability, AccountPlatform, Task, GenerationMode, TaskExecutionIntent, TaskRecordDolaResultParams } from '@doubao-studio/contracts';
 
 // ==================== 暴露 API ====================
 
@@ -67,6 +67,9 @@ const electronAPI = {
       ipcRenderer.invoke('tasks:add', { prompts, mode, videoConfig, attachments, audioAttachment, projectId }),
     assign: (taskId: string, accountId: string): Promise<{ success: boolean; task?: Task; error?: string }> =>
       ipcRenderer.invoke('tasks:assign', { taskId, accountId }),
+    recordDolaResult: (params: TaskRecordDolaResultParams): Promise<{
+      success: boolean; task?: Task; error?: string;
+    }> => ipcRenderer.invoke('tasks:recordDolaResult', params),
     updateStatus: (
       taskId: string,
       status: string,

@@ -1,9 +1,11 @@
 import type { Account, Task } from '../types';
 import { getVideoQuotaRemaining, getVideoQuotaUsageUnits } from './videoQuota';
+import { DOLA_MANUAL_LABEL } from './dolaManual';
 import { getAvailabilityBlockReason } from './accountAvailability';
 
 export function getAssignedAccountBlockReason(account: Account | undefined, task: Task, now: number = Date.now()): string | null {
   if (!account) return '指派账号不存在';
+  if (account.platform === 'dola') return DOLA_MANUAL_LABEL;
   if (account.status === 'error') return '指派账号当前异常';
   const availabilityBlock = getAvailabilityBlockReason(account.health?.availability);
   if (availabilityBlock) return `指派账号${availabilityBlock}`;

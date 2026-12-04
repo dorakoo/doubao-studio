@@ -21,6 +21,7 @@ import type {
   TaskExecutionIntent,
   QualityRejectionTag,
 } from '../types';
+import { DOLA_MANUAL_LABEL } from '../utils/dolaManual';
 import { getAssignedAccountBlockReason } from '../utils/queueAccountDecision';
 import { evaluateDependencies, isDependencyErrorCode } from '../utils/dependencyEval';
 import { useAccountStore } from './useAccountStore';
@@ -91,6 +92,7 @@ interface TaskState {
   updateTask: (taskId: string, updates: TaskUpdateInput) => Promise<boolean>;
   setQualityVerdict: (taskId: string, status: 'accepted' | 'rejected', rejectionTags?: QualityRejectionTag[]) => Promise<boolean>;
   deleteTask: (taskId: string) => Promise<boolean>;
+  recordDolaResult: (task: Task, text?: string) => Promise<{ success: boolean; error?: string }>;
   retryTask: (taskId: string) => Promise<boolean>;
   batchPause: () => Promise<boolean>;
   resumeAll: () => Promise<boolean>;
@@ -310,6 +312,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const updated = new Map<string, Task>();
     const failures: string[] = [];
     for (const taskId of ids) {
+      const task = get().tasks.find((item) => item.id === taskId);
+      const account = useAccountStore.getState().accounts.find((item) => item.id === task?.assignedAccountId);
+      if (account?.platform === 'dola') {
+        failures.push(DOLA_MANUAL_LABEL);
+        continue;
+      }
       const result = await window.electronAPI.tasks.updateRuntime(taskId, { executionIntent: 'armed' });
       if (result.success && result.task) updated.set(taskId, result.task);
       else failures.push(result.error || taskId);
@@ -413,7 +421,25 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
   },
 
+  recordDolaResult: async (task: Task, text?: string) => {
+    if (!task.assignedAccountId) return { success: false, error: '请先指派 Dola 账号' };
+    const result = await window.electronAPI.tasks.recordDolaResult({
+      taskId: task.id, accountId: task.assignedAccountId, expectedUpdatedAt: task.updatedAt, text,
+    });
+    const saved = result.task;
+    if (result.success && saved) {
+      set({ tasks: get().tasks.map((item) => item.id === task.id ? saved : item) });
+      setTimeout(() => get().processQueue(), 0);
+    }
+    return result;
+  },
+
   retryTask: async (taskId: string) => {
+    const task = get().tasks.find((item) => item.id === taskId);
+    if (useAccountStore.getState().accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola')) {
+      set({ error: DOLA_MANUAL_LABEL });
+      return false;
+    }
     set({ error: null });
     try {
       const result = await window.electronAPI.tasks.retry(taskId);
@@ -474,7 +500,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   resumeAll: async () => {
-    const pausedTasks = get().tasks.filter((task) => task.status === 'paused');
+    const manualAccountIds = new Set(useAccountStore.getState().accounts
+      .filter((account) => account.platform === 'dola').map((account) => account.id));
+    const pausedTasks = get().tasks.filter((task) =>
+      task.status === 'paused' && !manualAccountIds.has(task.assignedAccountId || ''),
+    );
     const resumed = new Map<string, Task>();
     const failures: string[] = [];
     for (const task of pausedTasks) {
@@ -520,6 +550,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     if (task.status !== 'queued') {
       set({ error: '只有排队中的任务可以启动' });
+      return false;
+    }
+
+    if (useAccountStore.getState().accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola')) {
+      set({ error: DOLA_MANUAL_LABEL });
       return false;
     }
 
@@ -1049,8 +1084,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (findInteractiveAccountId(initialState.accountAutomationState)) return;
 
       // A：只处理已指派、queued 且显式 armed 的任务；hold/历史缺失意图 fail-closed。
+      const manualAccountIds = new Set(useAccountStore.getState().accounts
+        .filter((account) => account.platform === 'dola').map((account) => account.id));
       const queuedIds = initialState.tasks
-        .filter((t) => t.status === 'queued' && t.assignedAccountId && t.executionIntent === 'armed')
+        .filter((t) => t.status === 'queued' && t.assignedAccountId && t.executionIntent === 'armed' &&
+          !manualAccountIds.has(t.assignedAccountId))
         .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
         .map((task) => task.id);
 
@@ -1102,6 +1140,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         );
         if (accountHasObservation) continue;
         const account = useAccountStore.getState().accounts.find((item) => item.id === accountId);
+        if (account?.platform === 'dola') continue;
         const availabilityState = account?.health?.availability?.state;
         if (availabilityState === 'unknown') {
           const attempts = availabilityRetryAttempts.get(accountId) || 0;

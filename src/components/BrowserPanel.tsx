@@ -9,8 +9,9 @@
  */
 
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { Input, message, Modal, notification, Switch, Tooltip } from 'antd';
+import { Button, Input, message, Modal, notification, Switch, Tooltip } from 'antd';
 import type { Account, AccountAvailability, AccountAvailabilitySource, Task, TaskUpdateInput } from '../types';
+import { DOLA_HOME } from '../utils/dolaManual';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
 import type { AutomationState } from '../store/useTaskStore';
@@ -121,8 +122,8 @@ function getAccountHome(account: Pick<Account, 'platform'>): string {
   return account.platform === 'dola' ? 'https://www.dola.com/chat' : 'https://www.doubao.com/chat/';
 }
 
-function getAccountHost(account: Pick<Account, 'platform'>): string {
-  return account.platform === 'dola' ? 'dola.com' : 'doubao.com';
+function getAccountHost(account: Pick<Account, 'platform'> | null): string {
+  return account?.platform === 'dola' ? 'dola.com' : 'doubao.com';
 }
 
 function getAccountSessionPartition(account: Pick<Account, 'platform' | 'partition'>): string {
@@ -631,6 +632,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   // ---- webview 池动态管理（账号增删同步） ----
+  const isDola = activeAccount?.platform === 'dola';
   const accountsKey = accounts.map(a => a.id).join(',');
   useEffect(() => {
     const container = poolRef.current;
@@ -689,7 +691,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   // ---- 创建单个 webview ----
   const createWebview = (account: Account, container: HTMLDivElement) => {
-    if (registryRef.current.has(account.id)) return;
+    if (account.platform === 'dola' || registryRef.current.has(account.id)) return;
 
     const accId = account.id;
     const scope = createWebviewResourceScope();
@@ -911,7 +913,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (Object.values(useTaskStore.getState().accountBusy).some(Boolean)) return;
       const selectedId = useAccountStore.getState().selectedAccountId;
       const candidate = useAccountStore.getState().accounts.find((account) =>
-        account.id !== selectedId &&
+        account.platform !== 'dola' && account.id !== selectedId &&
         !registryRef.current.has(account.id) &&
         !backgroundAuditedRef.current.has(account.id) &&
         !useTaskStore.getState().executingTasks[account.id],
@@ -2053,7 +2055,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   return (
     <div className="browser-panel">
-      <div className="browser-toolbar">
+      {!isDola && <div className="browser-toolbar">
         <div className="browser-nav-buttons">
           <button onClick={handleGoBack} title="后退">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -2071,14 +2073,14 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
               <path d="M2 3v3h3M14 13v-3h-3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <button onClick={handleGoHome} title={`回到${activeAccount?.platform === 'dola' ? ' Dola' : '豆包'}首页`}>
+          <button onClick={handleGoHome} title="回到豆包首页">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
               <path d="M2 6l6-4.5L14 6v7.5a.5.5 0 01-.5.5h-3.5V9H6v5H2.5a.5.5 0 01-.5-.5V6z" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinejoin="round" />
             </svg>
           </button>
         </div>
         <div className="browser-url-bar">
-          <span className="browser-url-text">{activeAccount ? getAccountHost(activeAccount) : 'doubao.com'}</span>
+          <span className="browser-url-text">{getAccountHost(activeAccount)}</span>
         </div>
         <Tooltip title="粘贴豆包公开分享链接，下载该页面实际公开提供的视频流；不移除平台水印">
           <button
@@ -2137,10 +2139,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             </span>
           </span>
         </Tooltip>
-      </div>
+      </div>}
 
       <Modal
-        open={publicShareDialogOpen}
+        open={publicShareDialogOpen && !isDola}
         title="解析公开分享链接"
         okText="解析并下载公开流"
         cancelText="取消"
@@ -2158,6 +2160,14 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       </Modal>
 
       <div className="browser-viewport">
+        {isDola && (
+          <div className="browser-panel-empty" style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
+            <div className="browser-empty-content">
+              <p>请在浏览器核对 Dola 登录账号。对话、图片和视频的结果可在任务详情中登记。</p>
+              <Button type="primary" href={DOLA_HOME} target="_blank" rel="noreferrer">打开 Dola 官方网页</Button>
+            </div>
+          </div>
+        )}
         {!activeAccount && (
           <div className="browser-panel-empty" style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
             <div className="browser-empty-content"><p>正在为任务准备账号页面…</p></div>

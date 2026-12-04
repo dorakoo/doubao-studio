@@ -10,6 +10,8 @@ import type {
   TaskAddParams,
   TaskAssignParams,
   TaskUpdateStatusParams,
+  TaskRecordDolaResultParams,
+  DolaManualResult,
   TaskUpdateInput,
   TaskUpdateRuntimeParams,
   TaskSetQualityVerdictParams,
@@ -261,6 +263,7 @@ export class TaskService {
     task.status = 'queued';
     task.result = null;
     task.outputs = [];
+    task.dolaManualResult = undefined;
     task.errorInfo = undefined;
     // 暂停/中断任务重新入队时不应继承旧运行锁，否则恢复后会被当作仍在执行。
     task.lock = undefined;
@@ -324,6 +327,34 @@ export class TaskService {
     task.attachments = params.updates.attachments?.length ? params.updates.attachments : undefined;
     task.audioAttachment = params.updates.audioAttachment || undefined;
     this.resetTaskForQueue(task, this.now(), 'hold');
+    if (!this.persist(tasks)) return { success: false, error: WRITE_ERROR };
+    return { success: true, data: task };
+  }
+
+  recordDolaResult(params: TaskRecordDolaResultParams, result: DolaManualResult): TaskServiceResult<Task> {
+    const tasks = this.readTasks();
+    if (!tasks) return { success: false, error: WRITE_ERROR };
+    const task = tasks.find((item) => item.id === params.taskId);
+    if (!task || task.assignedAccountId !== params.accountId || task.updatedAt !== params.expectedUpdatedAt) {
+      return { success: false, error: '任务或账号已经变化，请重新打开详情' };
+    }
+    if (!['queued', 'paused', 'fail'].includes(task.status) || task.lock || requiresSubmissionReconciliation(task)) {
+      return { success: false, error: '当前任务状态不能登记手动结果' };
+    }
+    if (task.mode !== result.kind || (result.kind === 'chat' ? !result.text.trim() : !result.files.length)) {
+      return { success: false, error: '结果为空或与任务模式不符' };
+    }
+
+    task.status = 'done';
+    task.executionIntent = 'hold';
+    task.result = null;
+    task.outputs = [];
+    task.dolaManualResult = result;
+    task.runtime = undefined;
+    task.errorInfo = undefined;
+    task.blockedByTaskIds = undefined;
+    task.qualityVerdict = undefined;
+    task.updatedAt = this.now();
     if (!this.persist(tasks)) return { success: false, error: WRITE_ERROR };
     return { success: true, data: task };
   }
@@ -967,6 +998,7 @@ export class TaskService {
       data: tasks.map((task) => ({
         ...task,
         prompt: `[已脱敏，长度 ${task.prompt.length}]`,
+        dolaManualResult: undefined,
         attachments: (task.attachments || []).map((item) => this.basename(item)),
         audioAttachment: task.audioAttachment ? this.basename(task.audioAttachment) : undefined,
         outputs: task.outputs.map((_, index) => `[产物地址 ${index + 1}]`),

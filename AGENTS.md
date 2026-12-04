@@ -79,7 +79,7 @@ pnpm run lint
 ## 核心架构决策
 
 ### Session 隔离
-每个账号使用独立的 Electron session partition (`persist:doubao_<account_uuid>`)，实现 Cookie/Storage 隔离。2.3.4 启动时按单通道顺序预热全部账号；已创建的 Webview 常驻，当前账号原位交互，后台账号移到屏外保活。任务账号受前台交互租约保护，不得回收、复用其他账号 partition，或恢复 lazy-only / “切换即销毁”策略。可用性排序只能改变列表投影，不得改变账号 ID、partition 或用户置顶事实。
+每个豆包账号使用独立的 Electron session partition (`persist:doubao_<account_uuid>`)，实现 Cookie/Storage 隔离。2.3.4 启动时按单通道顺序预热全部账号；已创建的 Webview 常驻，当前账号原位交互，后台账号移到屏外保活。任务账号受前台交互租约保护，不得回收、复用其他账号 partition，或恢复 lazy-only / “切换即销毁”策略。可用性排序只能改变列表投影，不得改变账号 ID、partition 或用户置顶事实。
 
 ### 数据持久化
 使用本地 JSON 文件存储（`electron.app.getPath('userData')/DoubaoStudioData/`），避免引入额外原生依赖。accounts.json 和 tasks.json 分别存储账号和任务数据。
@@ -90,7 +90,7 @@ pnpm run lint
 
 平台提交遵循“输入与控件回读 → 提交意图持久化 → 单次发送 → 平台回读”。提交结果不确定、页面控件不稳定、登录/人机验证/素材授权未处理或账号额度不可确认时必须 fail-closed，禁止自动重复发送或请求改写绕过平台限制。
 
-Dola 当前只有账号平台字段、Session/URL 边界和 CSV 账号消歧接线，尚未完成真实端到端人工验收。任何开发或文档不得把 Dola 表述为生产可用；进入平台写入前必须重新冻结并验证登录、控件、提交、生成、产物和下载全链。
+Dola 账号在系统浏览器手动处理，工作室保留账号指派、CSV 消歧与本地结果登记。登录后的真实端到端人工验收仍待执行。Dola 自动调度保持关闭。启用平台写入前须有适用接口或平台授权，并验证登录、控件、提交、生成、产物与下载。
 
 ### IPC 通信
 主进程通过 `ipcMain.handle` 注册处理器，渲染进程通过 `contextBridge.exposeInMainWorld` 暴露的 `window.electronAPI` 调用，严格遵循 contextIsolation + 无 nodeIntegration 的安全模式。

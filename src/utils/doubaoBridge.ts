@@ -2740,7 +2740,8 @@ export function switchMode(webview: WebviewHandle, mode: string): void {
  * 注意：必须排除左侧边栏菜单中的同名元素
  */
 export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'): Promise<boolean> {
-  const tabLabel = mode === 'image' ? '图像生成' : '视频生成';
+  const tabLabel = mode === 'image' ? '图片生成' : '视频生成';
+  const labels = mode === 'image' ? ['图片生成', '图像生成'] : [tabLabel];
   const code = `
     (async function() {
       try {
@@ -2760,6 +2761,22 @@ export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'
           el.dispatchEvent(new MouseEvent('mouseup', opts));
           el.dispatchEvent(new MouseEvent('click', opts));
           return true;
+        }
+        var modeLabels = ${JSON.stringify(labels)};
+        function textOf(el) {
+          return String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        }
+        function isVisible(el) {
+          var r = el.getBoundingClientRect();
+          var style = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+        }
+        function imageModeReady() {
+          var active = document.querySelectorAll(
+            '#input-engine-container [data-testid="chat_input_action_mode"], ' +
+            '#input-engine-container [aria-selected="true"], #input-engine-container [aria-pressed="true"]'
+          );
+          return Array.from(active).some(function(el) { return isVisible(el) && modeLabels.includes(textOf(el)); });
         }
         function videoControlsReady() {
           var model = document.querySelector('[data-input-engine-actionbar-control-key="video-model"]');
@@ -2786,7 +2803,8 @@ export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'
               var text = (el.innerText || '').replace(/\\s+/g, ' ').trim();
               var visible = r.width > 0 && r.height > 0 && r.top >= 0 && r.left > 200;
               var nearEditor = textareaRect && r.top > textareaRect.bottom - 10 && r.top < window.innerHeight;
-              return visible && text.length < 20 && text.indexOf('${tabLabel}') >= 0 &&
+              if (el.closest('#input-engine-container') && isVisible(el) && modeLabels.includes(text)) return true;
+              return visible && text.length < 20 && modeLabels.some(function(label) { return text.includes(label); }) &&
                 (nearEditor || r.top > window.innerHeight * 0.5);
             });
             if (ready) return true;
@@ -2808,6 +2826,9 @@ export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'
         }
         async function finishVideoModeSelection(initialMethod, initialTag, initialRect) {
           if ('${mode}' !== 'video') {
+            var deadline = Date.now() + 2000;
+            while (!imageModeReady() && Date.now() < deadline) await sleep(150);
+            if (!imageModeReady()) return { ok: false, error: '图片模式已点击但未回读到选中状态' };
             return { ok: true, method: initialMethod, tag: initialTag, pos: Math.round(initialRect.left) + ',' + Math.round(initialRect.top) };
           }
           if (await waitForVideoControls(1500)) {
@@ -2831,10 +2852,21 @@ export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'
           var optionRect = option.getBoundingClientRect();
           return { ok: true, method: initialMethod + '-menu-confirmed', tag: option.tagName, pos: Math.round(optionRect.left) + ',' + Math.round(optionRect.top) };
         }
+        if ('${mode}' === 'image' && imageModeReady()) return { ok: true, method: 'already-selected' };
+        if ('${mode}' === 'video' && videoControlsReady()) return { ok: true, method: 'already-selected' };
         if (!await waitForModeEntry(15000)) {
           return { ok: false, error: '${tabLabel}模式入口未在等待窗口内挂载' };
         }
         var allEls = document.querySelectorAll('button, [role="tab"], div, span, a');
+
+        var composerButtons = Array.from(document.querySelectorAll(
+          '#input-engine-container button, #input-engine-container [role="tab"]'
+        )).filter(function(el) { return isVisible(el) && !el.disabled && modeLabels.includes(textOf(el)); });
+        if (composerButtons.length === 1) {
+          var entry = composerButtons[0];
+          activate(entry);
+          return await finishVideoModeSelection('composer-button', entry.tagName, entry.getBoundingClientRect());
+        }
 
         // 先找到 textarea 输入框的位置
         var textarea = document.querySelector('textarea');
@@ -2854,8 +2886,8 @@ export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'
 
           // 匹配条件：直接文本等于目标 或 innerText 等于目标 或短文本 includes 匹配
           // includes 匹配限制 innerText 长度 < 20，避免匹配到包含目标文本的大容器
-          var exactMatch = directText === '${tabLabel}' || innerText === '${tabLabel}';
-          var includesMatch = !exactMatch && innerText.length < 20 && innerText.indexOf('${tabLabel}') >= 0;
+          var exactMatch = modeLabels.includes(directText) || modeLabels.includes(innerText);
+          var includesMatch = '${mode}' === 'video' && !exactMatch && innerText.length < 20 && innerText.includes('${tabLabel}');
           if (!exactMatch && !includesMatch) continue;
           if (el.offsetParent === null) continue;
 
@@ -3675,17 +3707,36 @@ export type KnownPopupDismissResult = 'none' | 'dismissed' | 'failed';
 export async function dismissKnownDesktopDownloadPromotion(
   webview: WebviewHandle,
 ): Promise<KnownPopupDismissResult> {
-  const inspect = async (): Promise<{ present: boolean; position?: string; method?: string }> => safeExecuteJS(
+  const inspect = async (dismissModern = false): Promise<{
+    present: boolean; position?: string; method?: string; clicked?: boolean;
+  }> => safeExecuteJS(
     webview,
     `
       (function() {
         var normalize = function(value) { return String(value || '').replace(/\\s+/g, ' ').trim(); };
         var visible = function(el) {
-          if (!el || el.offsetParent === null) return false;
+          if (!el) return false;
           var style = window.getComputedStyle(el);
           var rect = el.getBoundingClientRect();
           return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
         };
+        var modern = Array.from(document.querySelectorAll('[role="dialog"], dialog')).find(function(dialog) {
+          return visible(dialog) && Array.from(dialog.querySelectorAll('h1,h2,h3,[role="heading"]')).some(function(heading) {
+            return visible(heading) && normalize(heading.innerText || heading.textContent) === '下载电脑版 新用户领 30 天订阅权益';
+          });
+        });
+        if (modern) {
+          var close = Array.from(modern.querySelectorAll('button')).filter(function(button) {
+            var label = normalize(button.getAttribute('aria-label') || button.innerText || button.getAttribute('title'));
+            return visible(button) && !button.disabled && label === '关闭';
+          });
+          if (${dismissModern} && close.length === 1) {
+            close[0].click();
+            return { present: true, method: 'close-labelled', clicked: true };
+          }
+          return { present: true };
+        }
+
         var title = Array.from(document.querySelectorAll('h1,h2,h3,div,span')).find(function(el) {
           return visible(el) && normalize(el.innerText || el.textContent) === '下载电脑版';
         });
@@ -3728,21 +3779,23 @@ export async function dismissKnownDesktopDownloadPromotion(
     'inspectDesktopDownloadPromotion',
   );
 
-  let target: { present: boolean; position?: string; method?: string };
+  let target: Awaited<ReturnType<typeof inspect>>;
   try {
-    target = await inspect();
+    target = await inspect(true);
   } catch {
     return 'failed';
   }
   if (!target.present) return 'none';
-  if (!target.position || typeof webview.sendInputEvent !== 'function') return 'failed';
-  const [x, y] = target.position.split(',').map(Number);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return 'failed';
   try {
-    webview.sendInputEvent({ type: 'mouseMove', x, y });
-    webview.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-    await sleep(35);
-    webview.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    if (!target.clicked) {
+      if (!target.position || typeof webview.sendInputEvent !== 'function') return 'failed';
+      const [x, y] = target.position.split(',').map(Number);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return 'failed';
+      webview.sendInputEvent({ type: 'mouseMove', x, y });
+      webview.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      await sleep(35);
+      webview.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    }
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await sleep(250);
       if (!(await inspect()).present) {

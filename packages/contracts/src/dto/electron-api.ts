@@ -38,6 +38,7 @@ import type {
   TaskAddResult,
   TaskOperationResult,
   TaskUpdateInput,
+  TaskRecordDolaResultParams,
   CsvImportResult,
   CompletedOutput,
   TaskDownloadOutputsResult,
@@ -134,6 +135,9 @@ export interface ElectronAPI {
       projectId?: string
     ) => Promise<TaskAddResult>;
     assign: (taskId: string, accountId: string) => Promise<TaskResult>;
+    recordDolaResult: (params: TaskRecordDolaResultParams) => Promise<{
+      success: boolean; task?: Task; error?: string;
+    }>;
     updateStatus: (
       taskId: string,
       status: string,

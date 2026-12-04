@@ -9,7 +9,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Modal, Button, Checkbox, Input, Tag, Descriptions, Space, Divider, List, message } from 'antd';
+import { Modal, Button, Checkbox, Input, Tag, Descriptions, Space, Divider, List, Typography, message } from 'antd';
 import {
   ReloadOutlined,
   DeleteOutlined,
@@ -37,6 +37,7 @@ import {
 } from '../types';
 import { useTaskStore, describeDependencyBlock, isDependencyBlockedTask } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
+import { getDolaTaskUrl } from '../utils/dolaManual';
 import { requiresSubmissionReconciliation } from '../utils/realSendStateMachine';
 
 // ==================== 组件 ====================
@@ -58,10 +59,12 @@ const QUALITY_REJECTION_LABELS: Record<QualityRejectionTag, string> = {
 };
 
 const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, onEditAndRerun }) => {
-  const { retryTask, deleteTask, assignTask, startAutomation, setQualityVerdict, accountBusy } = useTaskStore();
+  const { retryTask, deleteTask, assignTask, startAutomation, recordDolaResult, setQualityVerdict, accountBusy } = useTaskStore();
   const accounts = useAccountStore((s) => s.accounts);
 
   const [imageBase64s, setImageBase64s] = useState<Record<string, string>>({});
+  const [dolaText, setDolaText] = useState('');
+  const [recordingDola, setRecordingDola] = useState(false);
   const [manualConversationUrl, setManualConversationUrl] = useState('');
   const [qualityTags, setQualityTags] = useState<QualityRejectionTag[]>([]);
   const [qualitySaving, setQualitySaving] = useState(false);
@@ -94,21 +97,40 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
     setQualityTags(task?.qualityVerdict?.rejectionTags || []);
   }, [task?.id, task?.runtime?.conversationUrl, task?.qualityVerdict]);
 
+  useEffect(() => { setDolaText(''); }, [open, task?.id]);
+
   if (!task) return null;
 
   const modeCfg = GENERATION_MODE_CONFIG[task.mode] || GENERATION_MODE_CONFIG.chat;
   const statusCfg = TASK_STATUS_CONFIG[task.status];
   const assignedAccount = accounts.find((a) => a.id === task.assignedAccountId);
 
+  const isDola = assignedAccount?.platform === 'dola';
   const mustReconcile = requiresSubmissionReconciliation(task);
   const dependencyBlocked = isDependencyBlockedTask(task);
-  const canRetry = !mustReconcile && !dependencyBlocked &&
+  const canRetry = !isDola && !mustReconcile && !dependencyBlocked &&
     (task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification' || task.status === 'waiting_generation_confirmation');
-  const canStart = task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+  const canStart = !isDola && task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
   const canAssign = task.status === 'queued' && !task.assignedAccountId;
-  const canObserveManualSubmission = task.mode === 'video' && !!task.assignedAccountId &&
+  const canObserveManualSubmission = !isDola && task.mode === 'video' && !!task.assignedAccountId &&
     !['done', 'cancelled', 'manual_submission_observing'].includes(task.status);
+
+  const canRecordDola = isDola && !mustReconcile && !task.lock &&
+    ['queued', 'paused', 'fail'].includes(task.status) && ['chat', 'image', 'video'].includes(task.mode);
+
+  const saveDolaResult = async (): Promise<void> => {
+    setRecordingDola(true);
+    try {
+      const saved = await recordDolaResult(task, task.mode === 'chat' ? dolaText : undefined);
+      if (saved.success) message.success('已登记 Dola 手动结果');
+      else if (saved.error) message.error(saved.error);
+    } catch {
+      message.error('登记失败，请稍后重试');
+    } finally {
+      setRecordingDola(false);
+    }
+  };
 
   // ---- 操作处理 ----
 
@@ -220,7 +242,7 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
               {task.status === 'waiting_verification' ? '完成处理后重新执行' : '重新执行'}
             </Button>
           )}
-          {mustReconcile && (
+          {mustReconcile && !isDola && (
             <Button
               type="primary"
               icon={<SyncOutlined />}
@@ -309,6 +331,64 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
             {task.prompt}
           </div>
         </div>
+
+        {isDola && task.status !== 'done' && (
+          <div style={{ marginBottom: 16 }}>
+            <Divider orientation="left" plain>Dola 手动处理</Divider>
+            {task.mode === 'music' ? <p>Dola 手动登记支持对话、图片和视频。</p> : (
+              <>
+                <p>请在浏览器核对账号「{assignedAccount.name}」，手动提交任务并复制对话结果或下载媒体。</p>
+                <Space wrap>
+                  <Button href={getDolaTaskUrl(task.mode)} target="_blank" rel="noreferrer">打开 Dola 官方网页</Button>
+                  <Button onClick={async (): Promise<void> => {
+                    try {
+                      await navigator.clipboard.writeText(task.prompt);
+                      message.success('已复制提示词');
+                    } catch {
+                      message.error('复制失败，可选中上方提示词手动复制');
+                    }
+                  }}>复制提示词</Button>
+                </Space>
+                {[...(task.attachments || []), ...(task.audioAttachment ? [task.audioAttachment] : [])].map((file, index) => (
+                  <div key={file + index} style={{ marginTop: 6, overflowWrap: 'anywhere' }}>
+                    <Typography.Text copyable={{ text: file }}>素材 {index + 1} · {file.split(/[/\\]/).pop()}</Typography.Text>
+                  </div>
+                ))}
+                {canRecordDola && (
+                  <Space direction="vertical" style={{ width: '100%', marginTop: 12 }}>
+                    {task.mode === 'chat' && (
+                      <Input.TextArea
+                        aria-label="Dola 对话结果"
+                        placeholder="粘贴 Dola 对话结果"
+                        value={dolaText}
+                        onChange={(event) => setDolaText(event.target.value)}
+                        rows={4}
+                      />
+                    )}
+                    <Button type="primary" loading={recordingDola}
+                      disabled={task.mode === 'chat' && !dolaText.trim()}
+                      onClick={() => void saveDolaResult()}>
+                      {task.mode === 'chat' ? '登记对话结果并完成' : '选择本地文件并完成'}
+                    </Button>
+                  </Space>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {task.dolaManualResult && (
+          <div style={{ marginBottom: 16 }}>
+            <Divider orientation="left" plain>Dola 手动结果</Divider>
+            {task.dolaManualResult.kind === 'chat' ? (
+              <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{task.dolaManualResult.text}</div>
+            ) : (
+              <List size="small" dataSource={task.dolaManualResult.files}
+                renderItem={(file) => <List.Item style={{ overflowWrap: 'anywhere' }}>
+                  <Typography.Text copyable>{file}</Typography.Text>
+                </List.Item>} />
+            )}
+          </div>
+        )}
 
         {/* 依赖阻断：结构化调度阻断，不是平台生成失败 */}
         {dependencyBlocked && (

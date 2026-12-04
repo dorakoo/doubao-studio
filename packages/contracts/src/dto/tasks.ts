@@ -59,6 +59,13 @@ export interface TaskAssignParams {
   accountId: string;
 }
 
+export interface TaskRecordDolaResultParams {
+  taskId: string;
+  accountId: string;
+  expectedUpdatedAt: string;
+  text?: string;
+}
+
 export interface TaskUpdateStatusParams {
   taskId: string;
   status: TaskStatus;

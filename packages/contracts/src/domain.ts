@@ -284,6 +284,11 @@ export interface DownloadJob {
   updatedAt: string;
 }
 
+/** 用户从 Dola 官方网页复制或下载后，在工作室登记的本地结果。 */
+export type DolaManualResult =
+  | { kind: 'chat'; text: string }
+  | { kind: 'image' | 'video'; files: string[] };
+
 /** 任务数据结构 */
 export interface Task {
   id: string;
@@ -313,6 +318,7 @@ export interface Task {
   outputs: string[];
   /** 跨多次运行保留的产物记录；outputs 仅表示最近一次运行 */
   artifacts?: TaskArtifact[];
+  dolaManualResult?: DolaManualResult;
   /** 当前或最近一次执行的可恢复快照 */
   runtime?: TaskRunSnapshot;
   /** 结构化失败原因，供恢复、筛选和统计使用 */

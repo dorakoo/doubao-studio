@@ -21,12 +21,18 @@ describe('账号自动化可用性检测', () => {
 
   it.each([
     ['doubao', 'https://www.doubao.com/chat/', true, true],
-    ['dola', 'https://www.dola.com/chat', true, false],
   ] as const)('%s 页面满足对应登录证据时判定 ready', (platform, url, hasUsableEditor, hasAuthenticatedControl) => {
     const result = classifyAccountAvailability({
       platform, url, hasUsableEditor, hasAuthenticatedControl, documentReady: true,
     }, 'startup', CHECKED_AT);
     expect(result).toMatchObject({ state: 'ready', reason: 'ready', source: 'startup', checkedAt: CHECKED_AT });
+  });
+
+  it('Dola 的可见输入区和账号按钮不开放自动调度', () => {
+    expect(classifyAccountAvailability({
+      platform: 'dola', url: 'https://www.dola.com/chat/', documentReady: true,
+      hasUsableEditor: true, hasAuthenticatedControl: true,
+    }, 'manual', CHECKED_AT)).toMatchObject({ state: 'unknown', reason: 'manual_workflow' });
   });
 
   it.each([

@@ -178,6 +178,7 @@ const TaskConsole: React.FC = () => {
   const [autoAssign, setAutoAssign] = useState(false);
   const [autoExecute, setAutoExecute] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const isEditingDola = accounts.some((account) => account.id === editingTask?.assignedAccountId && account.platform === 'dola');
   const [editingPrompt, setEditingPrompt] = useState('');
   const [editingVideoConfig, setEditingVideoConfig] = useState({ ...DEFAULT_VIDEO_CONFIG });
   const [editingAttachments, setEditingAttachments] = useState<string[]>([]);
@@ -464,6 +465,11 @@ const TaskConsole: React.FC = () => {
         message.error(useTaskStore.getState().error || '编辑任务失败');
         return;
       }
+      if (isEditingDola) {
+        message.success('已保存 Dola 手动任务');
+        resetEditingTask();
+        return;
+      }
       const armResult = await armTasks([editingTask.id]);
       if (armResult.armed === 1 && armResult.failed === 0) {
         message.success('提示词已更新，任务已显式授权执行');
@@ -480,7 +486,8 @@ const TaskConsole: React.FC = () => {
   const getContextMenu = (taskId: string): MenuProps['items'] => {
     const task = tasks.find((t) => t.id === taskId);
     const mustReconcile = requiresSubmissionReconciliation(task);
-    const canRetry = task && !mustReconcile && !isDependencyBlockedTask(task) && (
+    const isDola = accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola');
+    const canRetry = task && !isDola && !mustReconcile && !isDependencyBlockedTask(task) && (
       task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification'
     );
@@ -495,7 +502,7 @@ const TaskConsole: React.FC = () => {
           setDetailModalOpen(true);
         },
       },
-      ...(mustReconcile ? [{
+      ...(mustReconcile && !isDola ? [{
         key: 'reconcile-submission',
         label: task?.status === 'waiting_generation_confirmation' ? '人工确认后，只读回读原会话' : '核对平台结果（不重新发送）',
         icon: <SyncOutlined />,
@@ -595,9 +602,11 @@ const TaskConsole: React.FC = () => {
   // ---- 渲染任务项 ----
 
   const renderTaskItem = (task: (typeof tasks)[0]) => {
-    const isActive = task.status === 'executing' || task.status === 'generating' || task.status === 'waiting_verification' || task.status === 'waiting_generation_confirmation' || task.status === 'manual_submission_observing';
+    const isActive = ['executing', 'generating', 'waiting_verification', 'waiting_generation_confirmation',
+      'manual_submission_observing'].includes(task.status);
     const isQueued = task.status === 'queued';
-    const canStart = isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+    const isDola = accounts.some((account) => account.id === task.assignedAccountId && account.platform === 'dola');
+    const canStart = !isDola && isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
     const taskMode = task.mode || 'chat';
 
     return (
@@ -645,6 +654,14 @@ const TaskConsole: React.FC = () => {
                   onClick={() => openEditAndRerun(task)}
                 />
               </Tooltip>
+              {(isDola || task.dolaManualResult) && (
+                <Button size="small" onClick={() => {
+                  setSelectedTask(task);
+                  setDetailModalOpen(true);
+                }}>
+                  {task.dolaManualResult ? '查看结果' : '手动处理'}
+                </Button>
+              )}
               {canStart && (
                 <Button
                   type="primary"
@@ -923,7 +940,7 @@ const TaskConsole: React.FC = () => {
             {/* 视频能力预检提示（新任务仅展示风险，不阻止提交；实际执行账号可能由调度器分配） */}
             {(() => {
               const selectedAccount = useAccountStore.getState().accounts.find(a => a.id === useAccountStore.getState().selectedAccountId);
-              if (!selectedAccount) return null;
+              if (!selectedAccount || selectedAccount.platform === 'dola') return null;
               const capability = evaluateVideoCapability({
                 model: videoConfig.model,
                 duration: videoConfig.duration,
@@ -1181,17 +1198,17 @@ const TaskConsole: React.FC = () => {
       </Modal>
 
       <Modal
-        title="编辑提示词并重新运行"
+        title={isEditingDola ? '编辑 Dola 手动任务' : '编辑提示词并重新运行'}
         open={!!editingTask}
         onOk={handleEditAndRerun}
         onCancel={resetEditingTask}
-        okText="保存并重新运行"
+        okText={isEditingDola ? '保存' : '保存并重新运行'}
         cancelText="取消"
         width={620}
         okButtonProps={{
           // 已绑定账号且预检 blocked 时禁用确认按钮
           disabled: (() => {
-            if (!editingTask || editingTask.mode !== 'video') return false;
+            if (isEditingDola || !editingTask || editingTask.mode !== 'video') return false;
             const boundAccountId = editingTask.assignedAccountId;
             if (!boundAccountId) return false;
             const boundAccount = useAccountStore.getState().accounts.find(a => a.id === boundAccountId);
@@ -1283,7 +1300,7 @@ const TaskConsole: React.FC = () => {
                 return null;
               }
               const boundAccount = useAccountStore.getState().accounts.find(a => a.id === boundAccountId);
-              if (!boundAccount) return null;
+              if (!boundAccount || boundAccount.platform === 'dola') return null;
               const capability = evaluateVideoCapability({
                 model: editingVideoConfig.model,
                 duration: editingVideoConfig.duration,
@@ -1378,7 +1395,7 @@ const TaskConsole: React.FC = () => {
       {/* 任务详情弹窗 */}
       <TaskDetailModal
         open={detailModalOpen}
-        task={selectedTask}
+        task={selectedTask ? tasks.find((task) => task.id === selectedTask.id) || null : null}
         onEditAndRerun={openEditAndRerun}
         onClose={() => {
           setDetailModalOpen(false);
