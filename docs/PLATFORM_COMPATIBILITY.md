@@ -18,9 +18,9 @@
 
 - 个人 Dola 条款限制商业使用、自动化访问、产品集成和未获准的结果提取。目前没有查到可用于工作室自动队列的消费版正式 API 或集成许可。现有网页手动流程通过本地选文件和文本粘贴完成。
 - 官方 Dola Work 提供 Lark 用户侧的任务、定时任务以及由 Dola Work 调用外部工具的连接器。公开帮助没有给出由工作室提交 Dola 消费版视频、查余额及查询生成结果的接口。
-- BytePlus ModelArk 有正式的项目密钥、视频创建和任务查询接口。它使用独立的 API 账户及计费，适合独立评估为另一个生成平台。Dola 消费账号的免费额度无法通过 ModelArk 验收。
+- BytePlus ModelArk 有正式的项目密钥、视频创建和任务查询接口。官方 Dreamina Seedance 2.5 指南确认单次最长 30 秒。ModelArk 使用独立的 API 账户及计费，适合独立评估为另一个生成平台。Dola 消费账号的免费额度无法通过 ModelArk 验收。
 
-[Dola 服务条款](https://www.dola.com/legal/terms/en) · [Lark 的 Dola Work 帮助](https://www.larksuite.com/hc/en-US/articles/902505116153-use-dola-work-in-lark) · [BytePlus 视频生成 API](https://docs.byteplus.com/zh-CN/docs/modelark/create-video-generation-task-api)
+[Dola 服务条款](https://www.dola.com/legal/terms/en) · [Lark 的 Dola Work 帮助](https://www.larksuite.com/hc/en-US/articles/902505116153-use-dola-work-in-lark) · [BytePlus 视频生成 API](https://docs.byteplus.com/zh-CN/docs/modelark/create-video-generation-task-api) · [ModelArk Seedance 2.5 官方指南](https://docs.byteplus.com/en/docs/modelark/seedance-2-5?refer=similarlabs_video-generation_emaki)
 
 ## 冻结验收包
 
