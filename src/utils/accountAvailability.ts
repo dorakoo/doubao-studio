@@ -171,6 +171,15 @@ const PAGE_EVIDENCE_SCRIPT = `
     }
     var hasLoginControl = false;
     var hasAuthenticatedControl = false;
+    if (location.hostname === 'www.doubao.com' || location.hostname === 'doubao.com') {
+      var sidebar = document.querySelector('[data-testid="flow_chat_sidebar"]');
+      if (sidebar) {
+        // 新版对话和工作首页都使用侧栏底部的账号菜单。消息或项目图标不参与登录判定。
+        var accountAvatar = sidebar.querySelector('button[aria-haspopup="menu"] img[data-testid="chat_header_avatar_button"]');
+        var sidebarSettings = sidebar.querySelector('button[data-testid="sidebar_footer_setting_entry"]');
+        hasAuthenticatedControl = visible(accountAvatar) && visible(sidebarSettings);
+      }
+    }
     // 新版匿名页把“登录”渲染成普通 div/span，而非 button。必须扫描精确
     // 叶子文本；已登录证据仍只接受受限的导航动作，不能用任意页面文字猜测。
     var controls = document.querySelectorAll('button, a, [role="button"], div, span');

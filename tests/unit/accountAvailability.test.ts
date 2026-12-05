@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   availabilityBlocksAutomation,
@@ -83,6 +84,48 @@ describe('账号自动化可用性检测', () => {
       hasLoginControl: false, hasAuthenticatedControl: false, documentReady: true,
     }, 'startup', CHECKED_AT);
     expect(result).toMatchObject({ state: 'unknown', reason: 'authentication_unconfirmed' });
+  });
+
+  it.each([
+    { menu: true, settings: true, editor: true, prompt: '', login: false, state: 'ready' },
+    { menu: true, settings: false, editor: true, prompt: '', login: false, state: 'unknown' },
+    { menu: false, settings: true, editor: true, prompt: '', login: false, state: 'unknown' },
+    { menu: true, settings: true, editor: false, prompt: '', login: false, state: 'unknown' },
+    { menu: true, settings: true, editor: true, prompt: '', login: true, state: 'login_required' },
+    { menu: true, settings: true, editor: true, prompt: '请完成验证', login: false, state: 'action_required' },
+  ])('豆包侧栏账号菜单和设置入口须与输入区一起验证，登录及验证阻断优先', async ({ menu, settings, editor, prompt, login, state }) => {
+    const visibleElement = (innerText: string): object => ({
+      innerText, children: [], getBoundingClientRect: () => ({ width: 30, height: 30 }),
+    });
+    const sidebar = {
+      querySelector: (selector: string): object | null => {
+        if (selector === 'button[aria-haspopup="menu"] img[data-testid="chat_header_avatar_button"]') {
+          return menu ? visibleElement('') : null;
+        }
+        if (selector === 'button[data-testid="sidebar_footer_setting_entry"]') return settings ? visibleElement('') : null;
+        return null;
+      },
+    };
+    const location = new URL('https://www.doubao.com/chat/');
+    const result = await probeAccountAvailability({
+      getURL: () => location.href,
+      executeJavaScript: async (source: string): Promise<unknown> => runInNewContext(source, {
+        location,
+        window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+        document: {
+          readyState: 'complete',
+          body: { innerText: '' },
+          querySelector: (selector: string): object | null => selector === '[data-testid="flow_chat_sidebar"]' ? sidebar : null,
+          querySelectorAll: (selector: string): object[] => {
+            if (selector.startsWith('textarea')) return editor ? [visibleElement('')] : [];
+            if (selector.startsWith('[role="dialog"]')) return prompt ? [visibleElement(prompt)] : [];
+            if (selector.startsWith('button, a,')) return login ? [visibleElement('登录')] : [];
+            return [];
+          },
+        },
+      }),
+    }, 'doubao', 'manual', 100);
+    expect(result.state).toBe(state);
   });
 
   it('Dola 地区限制页面 fail-closed', () => {
