@@ -85,6 +85,21 @@ Dola 账号直接进入工作室的独立网页会话，Agent 和桌面通过相
 - Windows 隔离实例在提交被受理后、还没有下载文件时退出。重启后从同一个 Dola 测试会话匹配提示词和时长，完成官方下载。Agent 查到同一任务、原运行和落盘产物，两次进程的发送合计一次。完整门禁通过 57 个文件、1168 项测试。
 - 再次检查已登录账号的网页「设置 → 订阅与额度管理」，可见「免费体验」和订阅记录入口，仍无视频剩余次数、扣减明细或对应的重置时点。官方帮助列出 Dola 客户端的 Usage 页面，该说明无法补足这个网页账号的逐笔扣减。 [Dola 套餐帮助](https://www.dola.com/work/docs/en/articles/035538795768-subscribe-plans)
 
+## 社区额度调查与 4 秒实测门槛（2026-12-05）
+
+| 日期 | 社区报告 | 证据边界 |
+| --- | --- | --- |
+| 2026-07-17 | 视频作者报告 Dola Seedance 2.0 Fast 每日 4 点，5 秒单条扣 1 点。 [演示说明](https://www.youtube.com/watch?v=jUwG6NhPYPU) | 该演示时点及其账号，未给出当前测试账号的额度。 |
+| 2026-07-21 | Dola 社区发帖称每日视频点数从 6 降至 4。 [Reddit 原帖](https://www.reddit.com/r/DolaSmartAIAssistant/comments/1v2d01b/do_the_devs_have_a_site_where_they_announce/) | 用户自报，没有可核对的统一地区和套餐规则。 |
+| 2026-08-10 | 另一位用户报告普通 2.0 Fast 的 10 秒视频通常扣 2 点。 [Reddit 讨论](https://www.reddit.com/r/SoraAi/comments/1vknkkt/seedance_25_squirrel_eating_spicy_noodles_from_a/) | 个别账户，未覆盖 4 秒。 |
+| 2026-10-23 | Dola 社区发帖称点数已隐藏，自己每天只能生成一条 10 秒的 2.0 视频。 [Reddit 原帖](https://www.reddit.com/r/DolaSmartAIAssistant/comments/1xdb9vq/what_happens_now/) | 「可能改为 2 点」是原作者推测。 |
+
+Dola 开发者的上架说明确认免费版每天有受限的视频生成权益，未公布统一点数和扣法。此次在用户已登录账号的「AI 创作 → 视频」选择 2.0 Fast、4 秒并填好草稿，发送按钮可用，发送区未展示免费余额、点数、单次消耗或明确的免费提交标签。旧样片在受理之后才提示使用每日免费额度。本轮清除了草稿，发送次数为零，真实账号自动提交、下载、Agent 回读未形成同一次任务的证据。 [Dola 上架说明](https://apps.apple.com/st/app/dola-smart-ai-assistant/id6451431247)
+
+## 免费原生 30 秒单独调查（2026-12-05）
+
+已登录账号的常规视频与 AI 创作视频入口均只显示 4–10 秒和 2.0 Fast、1.0。技能目录可见 Dreamina 连接器，目录没有展示它使用 Dola 免费账号余额的证据。10 月社区演示描述依赖自定义技能，部分演示另外拼接片段，未取得当前账号的原生 30 秒控件、一次出片文件或扣减证据。字节 Seed 的 30 秒模型能力条目指向 Dreamina 或模型试用平台。30 秒独立保留待验收。 [社区演示说明](https://zolotube.com/watch?v=6tniisJDg48) · [字节 Seed 模型目录](https://seed.bytedance.com/en/models)
+
 ## 候选验收结果
 
 - 在 Node 24 执行类型检查、ESLint 和 IPC/Contracts 工程校验。Vitest 通过 56 个文件、1156 项测试。
