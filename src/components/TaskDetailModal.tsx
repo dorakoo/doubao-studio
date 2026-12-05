@@ -37,7 +37,7 @@ import {
 } from '../types';
 import { useTaskStore, describeDependencyBlock, isDependencyBlockedTask } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
-import { getDolaTaskUrl, normalizeDolaConversationUrl, validateDolaVideoTask } from '../utils/dolaManual';
+import { getDolaObservationTarget, getDolaTaskUrl, normalizeDolaConversationUrl, validateDolaVideoTask } from '../utils/dolaManual';
 import { requiresSubmissionReconciliation } from '../utils/realSendStateMachine';
 
 // ==================== 组件 ====================
@@ -259,7 +259,8 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
           )}
           {dolaConversation && mustReconcile && (
             <Button onClick={() => {
-              window.dispatchEvent(new CustomEvent('open-task-conversation', { detail: { task } }));
+              const event = getDolaObservationTarget(task) ? 'reconcile-task-submission' : 'open-task-conversation';
+              window.dispatchEvent(new CustomEvent(event, { detail: { task, taskId: task.id } }));
               onClose();
             }}>核对 Dola 原对话</Button>
           )}

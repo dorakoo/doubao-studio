@@ -21,7 +21,7 @@ import type {
   TaskExecutionIntent,
   QualityRejectionTag,
 } from '../types';
-import { DOLA_EXPLICIT_START, validateDolaVideoTask } from '../utils/dolaManual';
+import { DOLA_EXPLICIT_START, getDolaObservationTarget, validateDolaVideoTask } from '../utils/dolaManual';
 import { getAssignedAccountBlockReason } from '../utils/queueAccountDecision';
 import { evaluateDependencies, isDependencyErrorCode } from '../utils/dependencyEval';
 import { useAccountStore } from './useAccountStore';
@@ -227,7 +227,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     try {
       let tasks = await window.electronAPI.tasks.list();
       if (recoverInterrupted) {
-        const resumableObservations = tasks.filter(shouldResumeAcceptedObservation);
+        const resumableObservations = tasks.filter((task) => shouldResumeAcceptedObservation(task) ||
+          (task.status === 'generating' && getDolaObservationTarget(task)));
+        const resumingIds = new Set(resumableObservations.map((task) => task.id));
         for (const task of resumableObservations) {
           const now = new Date().toISOString();
           await window.electronAPI.tasks.updateRuntime(task.id, {
@@ -238,14 +240,17 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           if (task.lock?.ownerId) await window.electronAPI.tasks.releaseLock(task.id, task.lock.ownerId);
         }
         const activeTasks = tasks.filter((task) =>
-          ['executing', 'generating', 'waiting_verification'].includes(task.status) && !shouldResumeAcceptedObservation(task),
+          ['executing', 'generating', 'waiting_verification'].includes(task.status) && !resumingIds.has(task.id),
         );
         for (const task of activeTasks) {
           const now = new Date().toISOString();
           await window.electronAPI.tasks.updateRuntime(task.id, {
             status: 'paused',
             result: '应用界面重新载入，任务已安全暂停',
-            errorInfo: { code: 'cancelled', message: '应用界面重新载入，任务已安全暂停', recoverable: true, detectedAt: now },
+            errorInfo: {
+              code: task.runtime?.provider === 'dola' && task.runtime.submittedAt ? 'submission_uncertain' : 'cancelled',
+              message: '应用界面重新载入，任务已安全暂停', recoverable: true, detectedAt: now,
+            },
             runtime: task.runtime ? { stage: 'paused', message: '应用界面重新载入，任务已安全暂停', stageStartedAt: now, lastHeartbeatAt: now } : undefined,
           });
           if (task.lock?.ownerId) {
@@ -467,13 +472,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   batchPause: async () => {
     try {
-      Object.values(get().executingTasks).forEach((taskId) => {
+      const activeDola = get().tasks.filter((task) => task.runtime?.provider === 'dola' &&
+        ['generating', 'manual_submission_observing'].includes(task.status)).map((task) => task.id);
+      new Set([...Object.values(get().executingTasks), ...activeDola]).forEach((taskId) => {
         window.dispatchEvent(new CustomEvent('cancel-task-automation', { detail: { taskId } }));
       });
       const result = await window.electronAPI.tasks.batchPause();
       if (result.success) {
         const tasks = get().tasks.map((t) =>
-          t.status === 'executing' || t.status === 'generating' || t.status === 'waiting_verification'
+          t.status === 'executing' || t.status === 'generating' || t.status === 'waiting_verification' || activeDola.includes(t.id)
             ? {
                 ...t,
                 status: 'paused' as TaskStatus,

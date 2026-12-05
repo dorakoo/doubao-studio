@@ -18,6 +18,20 @@ function fixture(initial: Task[] = []) {
 }
 
 describe('Dola 自动运行恢复', () => {
+  it('允许已受理的 Dola 原运行跨重启观察，暂停后仍禁止重发', () => {
+    const item = withRuntime({ ...base('dola', 'generating'), assignedAccountId: 'dola-account' }, 'generating');
+    if (!item.runtime) throw new Error('缺少测试快照');
+    item.runtime.provider = 'dola';
+    item.runtime.submittedAt = '2026-12-05T08:00:00.000Z';
+    item.runtime.conversationUrl = 'https://www.dola.com/chat/1234567890123456';
+    const { service, stored } = fixture([item]);
+    expect(service.recoverInterruptedTasks().success).toBe(true);
+    expect(stored()[0]).toMatchObject({ status: 'manual_submission_observing', runtime: { runId: item.runtime.runId } });
+    expect(service.batchPause().success).toBe(true);
+    expect(stored()[0]).toMatchObject({ status: 'paused', errorInfo: { code: 'submission_uncertain' } });
+    expect(service.retry(item.id).success).toBe(false);
+  });
+
   it('重启后保留已记提交意图，阻止重发、改派及编辑重跑', () => {
     const task = withRuntime({ ...base('dola', 'executing'), assignedAccountId: 'dola-account' }, 'submitting');
     if (!task.runtime) throw new Error('缺少测试快照');

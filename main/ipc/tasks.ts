@@ -411,7 +411,8 @@ function restoreSavedDolaVideos(jobs: DownloadJob[]): void {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
   for (const task of result.data) {
-    if (task.status !== 'paused' || task.runtime?.provider !== 'dola' || task.errorInfo?.code !== 'submission_uncertain') continue;
+    if (!['paused', 'manual_submission_observing'].includes(task.status) || task.runtime?.provider !== 'dola' ||
+      task.errorInfo?.code !== 'submission_uncertain') continue;
     const matches = saved.filter((job) => job.taskId === task.id && job.accountId === task.assignedAccountId &&
       job.dolaVideo?.runId === task.runtime?.runId && job.url === task.runtime?.conversationUrl);
     if (matches.length === 1 && hasSavedDolaDownload(fs, path, matches[0])) completeSavedDolaVideo(task, matches[0], 'startup');

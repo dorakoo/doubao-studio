@@ -11,8 +11,8 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { Input, message, Modal, notification, Switch, Tooltip } from 'antd';
 import type { Account, AccountAvailability, AccountAvailabilitySource, Task, TaskUpdateInput } from '../types';
-import { validateDolaVideoTask } from '../utils/dolaManual';
-import { createDolaNativeVideoPage, DolaVideoError, runDolaNativeVideo } from '../automation/dolaNativeVideo';
+import { getDolaObservationTarget, validateDolaVideoTask } from '../utils/dolaManual';
+import { createDolaNativeVideoPage, DolaVideoError, observeDolaResult, runDolaNativeVideo } from '../automation/dolaNativeVideo';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
 import type { AutomationState } from '../store/useTaskStore';
@@ -340,6 +340,73 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     : undefined;
   const activeAutoMsg = activeAccount ? (accountAutoMsg[activeAccount.id] || '') : '';
 
+  const downloadDolaVideo = useCallback(async (taskId: string, accountId: string, runId: string, webview: HTMLWebViewElement, duration: number): Promise<void> => {
+    const store = useTaskStore.getState();
+    store.setAccountAutomationState(accountId, 'generating', '正在从 Dola 原对话下载', 'extracting_outputs');
+    const saved = await window.electronAPI.tasks.captureDolaVideo(taskId, runId, webview.getWebContentsId(), duration);
+    if (!saved.success || !saved.task) throw new DolaVideoError('submission_uncertain', saved.error || 'Dola 下载尚未完成');
+    await store.completeAutomation(taskId, accountId, '', undefined, saved.task);
+  }, []);
+
+  const reconcileDolaSubmission = useCallback(async (task: Task, accountId: string): Promise<void> => {
+    const conversation = getDolaObservationTarget(task);
+    const runId = task.runtime?.runId;
+    const duration = task.videoConfig?.duration;
+    if (!conversation || !runId || !duration) return;
+    if (runningRef.current.has(accountId) || useTaskStore.getState().accountBusy[accountId]) return;
+
+    submissionReconcileRef.current.add(task.id);
+    runningRef.current.add(accountId);
+    let reserved = false;
+    try {
+      const reservation = await automationEngine.reserve(task.id, accountId, runId);
+      if (!reservation.ok) throw new DolaVideoError('submission_uncertain', reservation.error || 'Dola 原运行租约暂不可用');
+      reserved = true;
+      const controller = automationEngine.createController(task.id, accountId);
+      abortControllersRef.current.set(task.id, controller);
+      const store = useTaskStore.getState();
+      const current = store.tasks.find((item) => item.id === task.id);
+      if (!current || current.runtime?.runId !== runId || getDolaObservationTarget(current) !== conversation ||
+        !['paused', 'manual_submission_observing'].includes(current.status)) return;
+      const written = await store.updateTaskRuntime(task.id, {
+        status: 'generating', runtime: { stage: 'generating', message: '正在从 Dola 原会话恢复产物观察' },
+      });
+      if (!written) throw new DolaVideoError('submission_uncertain', 'Dola 恢复状态未能持久化');
+      store.setAccountAutomationState(accountId, 'generating', '正在从 Dola 原会话恢复产物观察');
+
+      if (!registryRef.current.has(accountId)) useAccountStore.getState().selectAccount(accountId);
+      const webview = await waitForConversationNavigator(
+        () => registryRef.current.get(accountId), { isReady: () => loadingMapRef.current.get(accountId) === false },
+      );
+      controller.signal.throwIfAborted();
+      if (!webview || !(await openTaskConversation(webview, conversation, { platform: 'dola' })).ok) {
+        throw new DolaVideoError('submission_uncertain', '无法打开 Dola 原会话');
+      }
+      const pause = (ms: number): Promise<void> => sleepWithAbort(ms, controller.signal);
+      const { observe, getUrl } = createDolaNativeVideoPage(webview, task, pause);
+      await observeDolaResult({
+        observe, getUrl, pause, signal: controller.signal,
+        download: (seconds): Promise<void> => downloadDolaVideo(task.id, accountId, runId, webview, seconds),
+      }, Number.parseInt(duration, 10), conversation);
+    } catch (error: unknown) {
+      const reason = error instanceof DolaVideoError ? error : new DolaVideoError('submission_uncertain', 'Dola 原会话观察已停止');
+      const current = useTaskStore.getState().tasks.find((item) => item.id === task.id);
+      if (current?.runtime?.runId === runId && ['generating', 'manual_submission_observing', 'paused'].includes(current.status)) {
+        await useTaskStore.getState().pauseAutomation(task.id, accountId, reason.message, {
+          status: pendingCancellationStatusRef.current.get(task.id) || 'paused',
+          code: reason.code === 'generation_failed' ? reason.code : 'submission_uncertain',
+        });
+      }
+    } finally {
+      abortControllersRef.current.delete(task.id);
+      pendingCancellationStatusRef.current.delete(task.id);
+      submissionReconcileRef.current.delete(task.id);
+      runningRef.current.delete(accountId);
+      if (reserved) await automationEngine.release(task.id);
+      void useTaskStore.getState().processQueue();
+    }
+  }, [downloadDolaVideo]);
+
   // ---- 组件卸载时清理所有 webview 资源与执行控制器 ----
   useEffect(() => {
     const resourceScopes = resourceScopesRef.current;
@@ -435,6 +502,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       }
       const accountId = task?.assignedAccountId;
       const account = useAccountStore.getState().accounts.find((item) => item.id === accountId);
+      if (task && accountId && account?.platform === 'dola' && getDolaObservationTarget(task)) {
+        await reconcileDolaSubmission(task, accountId);
+        return;
+      }
       const conversationTarget = resolveTaskConversationTarget(task);
       if (!task || !accountId || !account || !supportsDoubaoConversationLocator(account.platform) || !conversationTarget.ok) {
         message.error('缺少原账号页面或原对话地址，已保持暂停且未重新发送');
@@ -605,7 +676,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       window.removeEventListener('mark-manual-submission', handleManualSubmission);
       window.removeEventListener('reconcile-task-submission', handleSubmissionReconcile);
     };
-  }, []);
+  }, [reconcileDolaSubmission]);
 
   /** 幂等释放指定账号的 webview、监听器和定时器。 */
   const disposeAccountWebview = (accountId: string): void => {
@@ -1096,6 +1167,12 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (automationEngine.abort(detail.taskId) || controller) {
         controller?.abort();
         message.info(detail.restartTask ? '正在停止旧任务并重新排队...' : '正在取消任务等待...');
+      } else {
+        const store = useTaskStore.getState();
+        const task = store.tasks.find((item) => item.id === detail.taskId);
+        if (task?.status === 'manual_submission_observing' && task.runtime?.provider === 'dola') {
+          void store.updateTaskStatus(task.id, detail.targetStatus || 'paused', '已停止 Dola 原会话观察');
+        }
       }
     };
 
@@ -1180,7 +1257,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
   useEffect(() => {
     tasks.forEach((task) => {
       if (task.status !== 'manual_submission_observing' ||
-        task.runtime?.acceptanceObservation?.outcome !== 'observing' ||
+        (task.runtime?.acceptanceObservation?.outcome !== 'observing' && !getDolaObservationTarget(task)) ||
         !task.assignedAccountId || !registryRef.current.has(task.assignedAccountId) ||
         submissionReconcileRef.current.has(task.id)) return;
       window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId: task.id } }));
@@ -1203,6 +1280,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         pause,
         signal: controller.signal,
         recordIntent: async (): Promise<void> => {
+          const current = store.tasks.find((item) => item.id === task.id)?.runtime;
+          if (!canAttemptSubmission(runId, current?.runId, current?.submittedAt)) {
+            throw new DolaVideoError('submission_uncertain', 'Dola 当前运行已有提交意图或已变化');
+          }
           const written = await store.updateTaskRuntime(task.id, {
             runtime: { provider: 'dola', stage: 'submitting', submittedAt: new Date().toISOString(), message: '已记录单次提交意图' },
           });
@@ -1216,22 +1297,18 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           if (!written) throw new DolaVideoError('submission_uncertain', 'Dola 原会话未能持久化');
           store.setAccountAutomationState(accountId, 'generating', '等待 Dola 官方视频');
         },
-        download: async (duration: number): Promise<void> => {
-          store.setAccountAutomationState(accountId, 'generating', '正在从 Dola 原对话下载', 'extracting_outputs');
-          const saved = await window.electronAPI.tasks.captureDolaVideo(task.id, runId, webview.getWebContentsId(), duration);
-          if (!saved.success || !saved.task) throw new DolaVideoError('submission_uncertain', saved.error || 'Dola 下载尚未完成');
-          await store.completeAutomation(task.id, accountId, '', undefined, saved.task);
-        },
+        download: (duration): Promise<void> => downloadDolaVideo(task.id, accountId, runId, webview, duration),
       }, Number.parseInt(task.videoConfig.duration, 10));
     } catch (error: unknown) {
       const reason = error instanceof DolaVideoError ? error : new DolaVideoError('page_changed', 'Dola 页面或执行状态发生变化');
       const terminal = reason.code === 'generation_failed';
       await store.pauseAutomation(task.id, accountId, reason.message, {
-        status: 'paused',
+        status: pendingCancellationStatusRef.current.get(task.id) || 'paused',
         code: intentionStored && !terminal ? 'submission_uncertain' : reason.code,
       });
     } finally {
       abortControllersRef.current.delete(task.id);
+      pendingCancellationStatusRef.current.delete(task.id);
       runningRef.current.delete(accountId);
       await automationEngine.release(task.id);
       void useTaskStore.getState().processQueue();

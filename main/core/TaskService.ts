@@ -95,8 +95,25 @@ function requiresSubmissionReconciliation(task: Task): boolean {
   if (task.status === 'waiting_generation_confirmation' || task.status === 'manual_submission_observing') return true;
   if (!task.runtime?.submittedAt) return false;
   if (!['paused', 'waiting_verification', 'waiting_generation_confirmation', 'manual_submission_observing', 'fail', 'cancelled'].includes(task.status)) return false;
+  if (task.runtime.provider === 'dola') return task.errorInfo?.code !== 'generation_failed';
   if (task.errorInfo?.code === 'submission_uncertain' || task.errorInfo?.code === 'generation_confirmation_required') return true;
   return LEGACY_UNCERTAIN_SUBMISSION.test(`${task.errorInfo?.message || ''} ${task.result || ''}`);
+}
+
+/** Dola 只在回读到本次发布及平台受理后保存具体会话。 */
+function describeInterruptedTask(task: Task): {
+  stage: 'manual_submission_observing' | 'paused'; code: 'submission_uncertain' | 'cancelled'; message: string; result: string;
+} {
+  const run = task.runtime;
+  if (run?.provider !== 'dola' || !run.submittedAt) {
+    return { stage: 'paused', code: 'cancelled', message: '程序重启，任务已安全暂停', result: '程序上次退出时任务仍在运行，可重新执行' };
+  }
+  if (task.status === 'generating' && task.assignedAccountId && /^https:\/\/www\.dola\.com\/chat\/[0-9]{8,30}$/.test(run.conversationUrl || '')) {
+    const message = '程序重启，正在从 Dola 原会话恢复产物观察';
+    return { stage: 'manual_submission_observing', code: 'submission_uncertain', message, result: message };
+  }
+  const message = 'Dola 提交后程序重启，请核对原对话';
+  return { stage: 'paused', code: 'submission_uncertain', message, result: message };
 }
 
 /** CSV 导入时传入 Core 的最小账号投影 */
@@ -349,7 +366,7 @@ export class TaskService {
       return { success: false, error: '任务、原对话或执行租约已变化' };
     }
     const eligible = origin === 'startup'
-      ? task.status === 'paused' && task.errorInfo?.code === 'submission_uncertain' && !task.lock
+      ? ['paused', 'manual_submission_observing'].includes(task.status) && task.errorInfo?.code === 'submission_uncertain' && !task.lock
       : task.status === 'generating' && task.lock?.ownerId === runId && Date.parse(task.lock.expiresAt) > this.nowMs();
     if (!eligible) {
       return { success: false, error: '任务、原对话或执行租约已变化' };
@@ -492,11 +509,13 @@ export class TaskService {
     for (const task of tasks) {
       // 该状态已经释放执行锁，但平台侧仍停在一次已提交请求的人工确认边界。
       // 批量暂停不得把它降级成普通 cancelled，否则会丢失禁止重发保护。
-      if (task.status === 'waiting_generation_confirmation' || task.status === 'manual_submission_observing') continue;
+      if (task.status === 'waiting_generation_confirmation' ||
+        (task.status === 'manual_submission_observing' && task.runtime?.provider !== 'dola')) continue;
       if (ACTIVE.has(task.status)) {
         task.status = 'paused';
         task.result = '批量暂停';
-        task.errorInfo = { code: 'cancelled', message: '批量暂停', recoverable: true, detectedAt: timestamp };
+        const code = task.runtime?.provider === 'dola' && task.runtime.submittedAt ? 'submission_uncertain' : 'cancelled';
+        task.errorInfo = { code, message: '批量暂停', recoverable: true, detectedAt: timestamp };
         if (task.runtime) {
           task.runtime = { ...task.runtime, stage: 'paused', message: '批量暂停', stageStartedAt: timestamp, lastHeartbeatAt: timestamp };
         }
@@ -559,20 +578,20 @@ export class TaskService {
         continue;
       }
 
-      task.status = 'paused';
-      const dolaSubmitted = task.runtime?.provider === 'dola' && !!task.runtime.submittedAt;
-      task.result = dolaSubmitted ? 'Dola 提交后程序重启，请核对原对话' : '程序上次退出时任务仍在运行，可重新执行';
+      const { stage, code, message, result } = describeInterruptedTask(task);
+      task.status = stage;
+      task.result = result;
       task.errorInfo = {
-        code: dolaSubmitted ? 'submission_uncertain' : 'cancelled',
-        message: task.result,
+        code,
+        message: result,
         recoverable: true,
         detectedAt: timestamp,
       };
       if (task.runtime) {
         task.runtime = {
           ...task.runtime,
-          stage: 'paused',
-          message: '程序重启，任务已安全暂停',
+          stage,
+          message,
           stageStartedAt: timestamp,
           lastHeartbeatAt: timestamp,
         };
@@ -581,7 +600,7 @@ export class TaskService {
       if (task.lock) clearedLocks++;
       task.lock = undefined;
 
-      if (task.runtime) {
+      if (task.runtime && stage === 'paused') {
         const runtime = task.runtime;
         const activeRun = task.runHistory?.find(
           (run) => run.runId === runtime.runId && !run.finishedAt,

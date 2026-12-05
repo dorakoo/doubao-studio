@@ -63,12 +63,18 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
 
   const observe = (): PageData => {
     const messages = [...document.querySelectorAll('[data-testid="message-block-container"]')];
+    const sentMessage = '[data-testid="send_message"] [data-testid="message_text_content"]';
+    const expectedPrompt = prompt.replace(/\s+/g, ' ').trim();
+    const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const submittedText = new RegExp('^(?:生成视频\\s*[:：]\\s*)?' + escape(expectedPrompt) + '\\s*[,，]\\s*' + escape(config.duration) + '$');
     const submitted = messages.filter((item) => {
-      const sent = item.querySelector('[data-testid="send_message"] [data-testid="message_text_content"]');
-      return !!sent && text(sent).includes(prompt.replace(/\s+/g, ' ').trim()) && text(sent).endsWith(config.duration);
+      const sent = item.querySelector(sentMessage);
+      return !!sent && submittedText.test(text(sent));
     });
     if (submitted.length !== 1) return denied;
-    const answers = messages.slice(messages.indexOf(submitted[0]) + 1)
+    const start = messages.indexOf(submitted[0]) + 1;
+    const next = messages.findIndex((item, index) => index >= start && item.querySelector('[data-testid="send_message"]'));
+    const answers = messages.slice(start, next === -1 ? undefined : next)
       .flatMap((item) => [...item.querySelectorAll('[data-testid="receive_message"]')]);
     const receipt = answers.some((item) => /Seedance 2\.0 Fast/.test(text(item)) && /每日免费额度/.test(text(item)));
     const failure = answers.some((item) => /生成失败|无法生成|版权限制|额度不足|用完|次数已达/.test(text(item)));
@@ -181,11 +187,17 @@ export async function runDolaNativeVideo(actions: NativeVideoActions, expectedSe
   await observeDolaResult(actions, expectedSeconds);
 }
 
-async function observeDolaResult(actions: NativeVideoActions, expectedSeconds: number): Promise<void> {
+type DolaObservationActions = Pick<NativeVideoActions, 'observe' | 'getUrl' | 'download' | 'pause' | 'signal' | 'now'> &
+  Partial<Pick<NativeVideoActions, 'recordReceipt'>>;
+
+/** 恢复只能沿已持久化的会话观察和下载，参数中没有编写或发送方法。 */
+export async function observeDolaResult(
+  actions: DolaObservationActions, expectedSeconds: number, acceptedConversation?: string,
+): Promise<void> {
   const now = actions.now || Date.now;
   const start = now();
-  let conversation: string | null = null;
-  let bound = false;
+  let conversation: string | null = acceptedConversation || null;
+  let bound = !!acceptedConversation;
   while (now() - start < (bound ? 8 * 60_000 : 75_000)) {
     actions.signal.throwIfAborted();
     const current = normalizeDolaConversationUrl(actions.getUrl());
@@ -194,7 +206,7 @@ async function observeDolaResult(actions: NativeVideoActions, expectedSeconds: n
     const observed = conversation ? await actions.observe() : null;
     if (observed) checkPageBlock(observed);
     if (conversation && observed && (observed.receipt || observed.duration) && !bound) {
-      await actions.recordReceipt(conversation);
+      await actions.recordReceipt?.(conversation);
       bound = true;
     }
     if (observed?.failure) throw new DolaVideoError('generation_failed', 'Dola 回读到明确的生成失败');

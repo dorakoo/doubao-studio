@@ -33,7 +33,7 @@ export function canAttemptSubmission(
 
 export interface SubmissionRecoveryTask {
   status?: string;
-  runtime?: { submittedAt?: string; acceptanceObservation?: { outcome?: string } };
+  runtime?: { submittedAt?: string; provider?: string; acceptanceObservation?: { outcome?: string } };
   errorInfo?: { code?: string; message?: string };
   result?: string | null;
 }
@@ -49,6 +49,7 @@ export function requiresSubmissionReconciliation(task: SubmissionRecoveryTask | 
   if (task?.status === 'waiting_generation_confirmation' || task?.status === 'manual_submission_observing') return true;
   if (!task?.runtime?.submittedAt) return false;
   if (!['paused', 'waiting_verification', 'waiting_generation_confirmation', 'manual_submission_observing', 'fail', 'cancelled'].includes(task.status || '')) return false;
+  if (task.runtime.provider === 'dola') return task.errorInfo?.code !== 'generation_failed';
   if (task.errorInfo?.code === 'submission_uncertain' || task.errorInfo?.code === 'generation_confirmation_required') return true;
   return LEGACY_UNCERTAIN_SUBMISSION.test(`${task.errorInfo?.message || ''} ${task.result || ''}`);
 }

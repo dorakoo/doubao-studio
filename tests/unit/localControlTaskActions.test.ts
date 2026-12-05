@@ -126,7 +126,8 @@ describe('本机控制任务动作正式服务出口', () => {
       registerTaskIPC()();
       const tasks = state.files['tasks.json'] as Task[];
       expect(tasks.map((task) => [task.id, task.status, task.artifacts?.length])).toEqual([
-        ['promoted', 'done', 1], ['recorded', 'done', 1], ['other-chat', 'paused', 0], ['wrong-size', 'paused', 0],
+        ['promoted', 'done', 1], ['recorded', 'done', 1],
+        ['other-chat', 'manual_submission_observing', 0], ['wrong-size', 'manual_submission_observing', 0],
       ]);
       expect((state.files['downloads.json'] as DownloadJob[]).map((job) => job.status)).toEqual(['done', 'done', 'done', 'failed']);
       const verified = await downloadArtifactForLocalControl({

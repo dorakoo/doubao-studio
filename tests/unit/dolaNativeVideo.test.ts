@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runDolaNativeVideo } from '../../src/automation/dolaNativeVideo';
+import { observeDolaResult, runDolaNativeVideo } from '../../src/automation/dolaNativeVideo';
 import type { NativeVideoActions } from '../../src/automation/dolaNativeVideo';
 
 function fixture(): NativeVideoActions {
@@ -19,6 +19,18 @@ function fixture(): NativeVideoActions {
 }
 
 describe('Dola 原生视频运行链', () => {
+  it('已受理运行恢复时只观察绑定的会话并下载，同 run 不重新提交', async () => {
+    const actions = fixture();
+    await observeDolaResult(actions, 4, actions.getUrl());
+    expect(actions.prepare).not.toHaveBeenCalled();
+    expect(actions.recordIntent).not.toHaveBeenCalled();
+    expect(actions.submit).not.toHaveBeenCalled();
+    expect(actions.recordReceipt).not.toHaveBeenCalled();
+    expect(actions.download).toHaveBeenCalledExactlyOnceWith(4.096);
+    actions.getUrl = () => 'https://www.dola.com/chat/1234567890123457';
+    await expect(observeDolaResult(actions, 4, 'https://www.dola.com/chat/1234567890123456')).rejects.toMatchObject({ code: 'submission_uncertain' });
+    expect(actions.download).toHaveBeenCalledTimes(1);
+  });
   it('落盘意图后单次发送，绑定回执后下载已匹配时长的成片', async () => {
     const actions = fixture();
     await runDolaNativeVideo(actions, 4);

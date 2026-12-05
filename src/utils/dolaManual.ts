@@ -23,3 +23,11 @@ export function normalizeDolaConversationUrl(value: string | undefined): string 
   const match = /^https:\/\/www\.dola\.com\/chat\/([0-9]{8,30})\/?(?:[?#].*)?$/.exec(value.trim());
   return match ? new URL(match[1], DOLA_HOME).href : null;
 }
+
+/** 只观察启动后已绑定到该账号、运行和输入的原会话。 */
+export function getDolaObservationTarget(task: Task): string | null {
+  const run = task.runtime;
+  if (run?.provider !== 'dola' || !run.runId || !run.submittedAt || !task.assignedAccountId ||
+    run.input.prompt !== task.prompt || validateDolaVideoTask(task)) return null;
+  return normalizeDolaConversationUrl(run.conversationUrl);
+}

@@ -123,8 +123,8 @@ describe('accepted observation pipeline 接线契约', () => {
     // 队列改为按任务逐个读取最新 store 快照后，同账号观察跳过检查使用 get().tasks。
     expect(store).toContain('const accountHasObservation = get().tasks.some');
     expect(store).toContain('if (accountHasObservation) continue;');
-    expect(store).toContain('const resumableObservations = tasks.filter(shouldResumeAcceptedObservation)');
-    expect(store).toContain('!shouldResumeAcceptedObservation(task)');
+    expect(store).toContain('const resumableObservations = tasks.filter((task) => shouldResumeAcceptedObservation(task)');
+    expect(store).toContain('!resumingIds.has(task.id)');
     expect(panel).toMatch(/acceptedObservationActive\s*\? \{ status: 'manual_submission_observing'/);
   });
 });

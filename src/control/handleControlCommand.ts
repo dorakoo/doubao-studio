@@ -69,7 +69,9 @@ export async function handleControlCommand(
     }
 
     const targetStatus = command.action === 'cancel' ? 'cancelled' : 'paused';
-    if (task.status === 'queued' || task.status === 'waiting_verification') {
+    const restoringDola = task.status === 'manual_submission_observing' && task.runtime?.provider === 'dola';
+    if (task.status === 'queued' || task.status === 'waiting_verification' || restoringDola) {
+      if (restoringDola) deps.abortActive(task.id, targetStatus);
       const updated = await deps.updateStatus(
         task.id,
         targetStatus,
