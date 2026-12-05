@@ -21,7 +21,7 @@ import type {
   TaskExecutionIntent,
   QualityRejectionTag,
 } from '../types';
-import { DOLA_MANUAL_LABEL, isDolaManualAccount, validateDolaVideoTask } from '../utils/dolaManual';
+import { DOLA_EXPLICIT_START, validateDolaVideoTask } from '../utils/dolaManual';
 import { getAssignedAccountBlockReason } from '../utils/queueAccountDecision';
 import { evaluateDependencies, isDependencyErrorCode } from '../utils/dependencyEval';
 import { useAccountStore } from './useAccountStore';
@@ -315,7 +315,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const task = get().tasks.find((item) => item.id === taskId);
       const account = useAccountStore.getState().accounts.find((item) => item.id === task?.assignedAccountId);
       if (account?.platform === 'dola') {
-        failures.push(DOLA_MANUAL_LABEL);
+        failures.push(DOLA_EXPLICIT_START);
         continue;
       }
       const result = await window.electronAPI.tasks.updateRuntime(taskId, { executionIntent: 'armed' });
@@ -437,8 +437,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   retryTask: async (taskId: string) => {
     const task = get().tasks.find((item) => item.id === taskId);
     const account = useAccountStore.getState().accounts.find((item) => item.id === task?.assignedAccountId);
-    if (isDolaManualAccount(account)) {
-      set({ error: DOLA_MANUAL_LABEL });
+    const platformBlock = task && account?.platform === 'dola' ? validateDolaVideoTask(task) : null;
+    if (platformBlock) {
+      set({ error: platformBlock });
       return false;
     }
     set({ error: null });

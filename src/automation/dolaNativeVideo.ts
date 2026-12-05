@@ -3,6 +3,7 @@ import type { Task } from '../types';
 import { DOLA_HOME, normalizeDolaConversationUrl } from '../utils/dolaManual';
 
 type Point = { x: number; y: number };
+type PageBlock = 'login_required' | 'human_verification' | 'membership_required' | 'quota_exhausted';
 type Operation = 'openVideo' | 'openModel' | 'selectModel' | 'openOptions' | 'selectRatio' |
   'durationPoint' | 'focusPrompt' | 'preflight' | 'observe';
 type PageData = {
@@ -10,6 +11,7 @@ type PageData = {
   point?: Point;
   remaining?: number;
   cost?: number;
+  block?: PageBlock;
   receipt?: boolean;
   failure?: boolean;
   duration?: number;
@@ -18,6 +20,17 @@ type VideoConfig = NonNullable<Task['videoConfig']>;
 
 export class DolaVideoError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
+}
+
+const PAGE_BLOCK_MESSAGES: Record<PageBlock, string> = {
+  login_required: '请在右侧 Dola 网页登录',
+  human_verification: '请在右侧 Dola 网页完成人机验证',
+  membership_required: 'Dola 网页要求升级或付费，任务已暂停',
+  quota_exhausted: 'Dola 网页显示免费额度不足',
+};
+
+function checkPageBlock(page: PageData): void {
+  if (page.block) throw new DolaVideoError(page.block, PAGE_BLOCK_MESSAGES[page.block]);
 }
 
 /** 仅使用页面可见控件以及当前任务对话中的消息卡片。 */
@@ -35,8 +48,16 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
     );
     return matching.length === 1 ? matching[0] : undefined;
   };
-  const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alert"]')].filter(visible);
-  if (dialogs.length || [...document.querySelectorAll('button')].some((el) => visible(el) && /^(登录|Log in|Sign in)$/i.test(text(el)))) return denied;
+  const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alert"],[aria-modal="true"]')].filter(visible);
+  const billing = dialogs.map(text).join(' ');
+  if (/免费(?:额度|次数)(?:已)?用(?:完|尽)|(?:额度|次数)不足/.test(billing)) return { ok: false, block: 'quota_exhausted' };
+  if (/立即升级|订阅 Dola 会员|确认付费|确认支付|upgrade now|confirm payment/i.test(billing) ||
+    [...document.querySelectorAll('iframe[title="订阅"]')].some(visible)) return { ok: false, block: 'membership_required' };
+  if (/人机验证|请完成验证|security verification/i.test(billing)) return { ok: false, block: 'human_verification' };
+  if ([...document.querySelectorAll('button,[role="button"]')].some((el) =>
+    visible(el) && /^(登录|立即登录|Log in|Sign in)$/i.test(text(el)),
+  )) return { ok: false, block: 'login_required' };
+  if (dialogs.length) return denied;
   const root = document.querySelector('#input-engine-container');
   if (!root || !visible(root)) return denied;
 
@@ -85,7 +106,8 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
     if (!editor || text(editor) !== prompt.replace(/\s+/g, ' ').trim() || !selectedModel || !selectedOptions ||
       !/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(selectedModel)) ||
       text(selectedOptions) !== config.aspectRatio + ' · ' + config.duration) return denied;
-    const send = select(root, 'button', (el) => /^(发送|Send)$/i.test(el.getAttribute('aria-label') || el.getAttribute('title') || text(el)));
+    const send = select(root, 'button[data-testid="chat_input_send_button"],button#flow-end-msg-send,button[aria-label]',
+      (el) => /^(发送|Send)$/i.test(el.getAttribute('aria-label') || text(el)));
     const targets = [...root.querySelectorAll('[role="status"],[aria-live="polite"]')].filter(visible);
     const quote = targets.map((el) => text(el).match(/^今日剩余免费视频生成次数[：:\s]*(\d+)\s*次[；;，,。\s]+本次(?:生成)?(?:将|预计)?消耗\s*(\d+)\s*次[。]?$/)).filter(Boolean);
     return {
@@ -140,6 +162,7 @@ export async function runDolaNativeVideo(actions: NativeVideoActions, expectedSe
   actions.signal.throwIfAborted();
   await actions.prepare();
   const preflight = await actions.preflight();
+  checkPageBlock(preflight);
   if (!preflight.ok || !preflight.point) throw new DolaVideoError('page_changed', 'Dola 生成前控件回读未通过');
   if (!Number.isSafeInteger(preflight.remaining) || !Number.isSafeInteger(preflight.cost) || !preflight.cost || preflight.cost < 0) {
     throw new DolaVideoError('dola_quota_unconfirmed', 'Dola 页面未提供可核对的免费剩余次数和本次消耗');
@@ -149,6 +172,7 @@ export async function runDolaNativeVideo(actions: NativeVideoActions, expectedSe
   await actions.recordIntent();
   actions.signal.throwIfAborted();
   const confirmed = await actions.preflight();
+  checkPageBlock(confirmed);
   if (!confirmed.ok || !confirmed.point || confirmed.remaining !== preflight.remaining || confirmed.cost !== preflight.cost) {
     throw new DolaVideoError('submission_uncertain', 'Dola 持久化提交意图后页面发生变化');
   }
@@ -168,6 +192,7 @@ async function observeDolaResult(actions: NativeVideoActions, expectedSeconds: n
     if (conversation && current !== conversation) throw new DolaVideoError('submission_uncertain', 'Dola 已离开本次绑定的对话');
     conversation ||= current;
     const observed = conversation ? await actions.observe() : null;
+    if (observed) checkPageBlock(observed);
     if (conversation && observed && (observed.receipt || observed.duration) && !bound) {
       await actions.recordReceipt(conversation);
       bound = true;
@@ -196,7 +221,8 @@ export function createDolaNativeVideoPage(
   };
   const waitFor = async (operation: Operation): Promise<PageData> => {
     for (let count = 0; count < 12; count++) {
-      const result = await read(operation).catch(() => ({ ok: false }));
+      const result = await read(operation).catch((): PageData => ({ ok: false }));
+      checkPageBlock(result);
       if (result.ok) return result;
       await pause(700);
     }

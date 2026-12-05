@@ -130,11 +130,12 @@ function getSessionForAccount(accountId: string, partition: string, platform: Ac
   const sess = session.fromPartition(sessionPartition(platform, partition));
   activePartitions.add(partition);
 
-  // 配置 User-Agent（模拟 Chrome 浏览器）
-  sess.setUserAgent(
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'zh-CN'
-  );
+  if (platform === 'doubao') {
+    sess.setUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'zh-CN'
+    );
+  }
 
   return sess;
 }
@@ -215,8 +216,7 @@ export function registerAccountIPC(): () => void {
           updatedAt: new Date().toISOString(),
         };
 
-        // 只有豆包内嵌网页需要新建 Session。保留 Dola 的 partition 字段以兼容历史记录。
-        if (platform === 'doubao') getSessionForAccount(newAccount.id, newAccount.partition, platform);
+        getSessionForAccount(newAccount.id, newAccount.partition, platform);
 
         accounts.push(newAccount);
         if (!saveAccounts(accounts)) {

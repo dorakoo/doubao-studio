@@ -67,7 +67,6 @@ function isAllowedHost(host: string | undefined, port: number): boolean {
   return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
 }
 
-import { hasDolaVideoAccess } from '../utils/dolaVideoAccess';
 
 function isAllowedOrigin(origin: string | undefined, port: number): boolean {
   if (!origin) return true;
@@ -111,7 +110,7 @@ function sanitizeAccount(account: Account, tasks: Task[]): Record<string, unknow
     health: account.health?.loginState || 'unknown',
     availability,
     ...(account.platform === 'dola' ? { videoAutomation: {
-      access: hasDolaVideoAccess(account.id) ? 'enabled_for_account' : 'authorization_required',
+      access: 'enabled_for_account',
       model: 'seedance-2.0-fast', minimumSeconds: 4, maximumSeconds: 10, quota: 'live_readback_required',
       input: 'text',
     } } : {}),

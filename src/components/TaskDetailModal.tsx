@@ -37,7 +37,7 @@ import {
 } from '../types';
 import { useTaskStore, describeDependencyBlock, isDependencyBlockedTask } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
-import { getDolaTaskUrl, hasDolaVideoAccess, normalizeDolaConversationUrl } from '../utils/dolaManual';
+import { getDolaTaskUrl, normalizeDolaConversationUrl, validateDolaVideoTask } from '../utils/dolaManual';
 import { requiresSubmissionReconciliation } from '../utils/realSendStateMachine';
 
 // ==================== 组件 ====================
@@ -110,10 +110,11 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
   const dolaConversation = isDola ? normalizeDolaConversationUrl(task.runtime?.conversationUrl) : null;
   const nativeArtifacts = (task.artifacts || []).filter((artifact) => artifact.localDownloadId && artifact.runId === task.runtime?.runId);
   const dependencyBlocked = isDependencyBlockedTask(task);
-  const canRetry = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && !mustReconcile && !dependencyBlocked &&
+  const canAutomate = !isDola || !validateDolaVideoTask(task);
+  const canRetry = canAutomate && !mustReconcile && !dependencyBlocked &&
     (task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification' || task.status === 'waiting_generation_confirmation');
-  const canStart = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+  const canStart = canAutomate && task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
   const canAssign = task.status === 'queued' && !task.assignedAccountId;
   const canObserveManualSubmission = !isDola && task.mode === 'video' && !!task.assignedAccountId &&
     !['done', 'cancelled', 'manual_submission_observing'].includes(task.status);
@@ -257,7 +258,10 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
             </Button>
           )}
           {dolaConversation && mustReconcile && (
-            <Button href={dolaConversation} target="_blank" rel="noreferrer">核对 Dola 原对话</Button>
+            <Button onClick={() => {
+              window.dispatchEvent(new CustomEvent('open-task-conversation', { detail: { task } }));
+              onClose();
+            }}>核对 Dola 原对话</Button>
           )}
           {canObserveManualSubmission && (
             <Button

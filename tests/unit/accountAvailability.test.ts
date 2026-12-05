@@ -21,6 +21,7 @@ describe('账号自动化可用性检测', () => {
 
   it.each([
     ['doubao', 'https://www.doubao.com/chat/', true, true],
+    ['dola', 'https://www.dola.com/chat/', true, true],
   ] as const)('%s 页面满足对应登录证据时判定 ready', (platform, url, hasUsableEditor, hasAuthenticatedControl) => {
     const result = classifyAccountAvailability({
       platform, url, hasUsableEditor, hasAuthenticatedControl, documentReady: true,
@@ -28,11 +29,11 @@ describe('账号自动化可用性检测', () => {
     expect(result).toMatchObject({ state: 'ready', reason: 'ready', source: 'startup', checkedAt: CHECKED_AT });
   });
 
-  it('Dola 的可见输入区和账号按钮不开放自动调度', () => {
+  it('Dola 的可见输入区不能替代登录证据', () => {
     expect(classifyAccountAvailability({
       platform: 'dola', url: 'https://www.dola.com/chat/', documentReady: true,
-      hasUsableEditor: true, hasAuthenticatedControl: true,
-    }, 'manual', CHECKED_AT)).toMatchObject({ state: 'unknown', reason: 'manual_workflow' });
+      hasUsableEditor: true, hasAuthenticatedControl: false,
+    }, 'manual', CHECKED_AT)).toMatchObject({ state: 'unknown', reason: 'authentication_unconfirmed' });
   });
 
   it.each([

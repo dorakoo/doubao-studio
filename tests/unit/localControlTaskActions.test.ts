@@ -78,11 +78,14 @@ describe('本机控制任务动作正式服务出口', () => {
     expect(state.writes).toEqual([]);
   });
 
-  it('Dola 未完成端到端验收前保持 fail-closed', () => {
+  it('Dola 与豆包共用正式指派，指派后仍须显式启动和核对网页额度', () => {
     state.files['accounts.json'] = [account('dola-1', 'dola')];
     const result = assignTaskForLocalControl({ projectId: 'project-1', batchId: 'batch-1', taskId: 'task-1', accountId: 'dola-1' });
-    expect(result).toEqual({ success: false, code: 'PLATFORM_NOT_VERIFIED' });
-    expect(state.writes).toEqual([]);
+    expect(result).toEqual({ success: true, code: 'ASSIGNED' });
+    expect((state.files['tasks.json'] as Task[])[0]).toMatchObject({
+      assignedAccountId: 'dola-1', status: 'queued', executionIntent: 'hold',
+    });
+    expect(state.writes).toEqual(['tasks.json']);
   });
 
   it('重启只登记匹配原运行且已落盘的 Dola 文件，Agent 可回读，重复启动不重复登记', async () => {

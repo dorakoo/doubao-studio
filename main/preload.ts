@@ -5,13 +5,11 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { getDolaVideoAccountIds } from './utils/dolaVideoAccess';
 import type { ElectronAPI, Account, AccountAvailability, AccountPlatform, Task, GenerationMode, TaskExecutionIntent, TaskRecordDolaResultParams } from '@doubao-studio/contracts';
 
 // ==================== 暴露 API ====================
 
 const electronAPI = {
-  dolaVideoAccountIds: getDolaVideoAccountIds(),
   control: {
     onCommand: (handler: (command: {
       commandId: string;

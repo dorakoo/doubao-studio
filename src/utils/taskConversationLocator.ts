@@ -1,4 +1,5 @@
 import type { Account, Task } from '../types';
+import { normalizeDolaConversationUrl } from './dolaManual';
 
 const DOUBAO_ORIGIN = 'https://www.doubao.com';
 const CONVERSATION_URL = /^https:\/\/www\.doubao\.com\/chat\/([A-Za-z0-9_-]{1,128})\/?(?:[?#].*)?$/i;
@@ -46,7 +47,7 @@ export function isSameDoubaoConversation(left: string | undefined, right: string
   return !!leftId && leftId === getDoubaoConversationId(right);
 }
 
-/** Dola 尚未完成端到端验收，不能把豆包会话定位器用于其它平台分区。 */
+/** 豆包提交观察使用自己的平台回执和恢复规则。 */
 export function supportsDoubaoConversationLocator(platform: Account['platform'] | undefined): boolean {
   return (platform || 'doubao') === 'doubao';
 }
@@ -57,33 +58,32 @@ export function supportsDoubaoConversationLocator(platform: Account['platform'] 
  */
 export function resolveTaskConversationTarget(
   task: Pick<Task, 'runtime' | 'artifacts'> | null | undefined,
+  platform: Account['platform'] = 'doubao',
 ): TaskConversationTarget {
+  const normalize = platform === 'dola' ? normalizeDolaConversationUrl : normalizeDoubaoConversationUrl;
   const runtime = task?.runtime;
-  const runtimeUrl = normalizeDoubaoConversationUrl(runtime?.conversationUrl);
+  if (runtime?.provider && runtime.provider !== platform) return { ok: false, reason: 'CONVERSATION_BINDING_CONFLICT' };
+  const runtimeUrl = normalize(runtime?.conversationUrl);
   const binding = runtime?.acceptanceObservation;
   if (binding) {
-    const bindingUrl = normalizeDoubaoConversationUrl(binding.conversationUrl);
-    if (!runtimeUrl || !bindingUrl || binding.runId !== runtime?.runId || !isSameDoubaoConversation(runtimeUrl, bindingUrl)) {
+    if (!runtimeUrl || runtimeUrl !== normalize(binding.conversationUrl) || binding.runId !== runtime?.runId) {
       return { ok: false, reason: 'CONVERSATION_BINDING_CONFLICT' };
     }
   }
   if (runtimeUrl) {
-    const conversationId = getDoubaoConversationId(runtimeUrl);
-    if (conversationId) return { ok: true, url: runtimeUrl, conversationId, source: 'runtime' };
+    return { ok: true, url: runtimeUrl, conversationId: runtimeUrl.slice(runtimeUrl.lastIndexOf('/') + 1), source: 'runtime' };
   }
 
   const currentRunId = runtime?.runId;
   if (!currentRunId) return { ok: false, reason: 'CONVERSATION_URL_MISSING' };
   const urls = [...new Set((task?.artifacts || [])
     .filter((artifact) => artifact.runId === currentRunId)
-    .map((artifact) => normalizeDoubaoConversationUrl(artifact.conversationUrl))
+    .map((artifact) => normalize(artifact.conversationUrl))
     .filter((url): url is string => !!url))];
   if (urls.length === 0) return { ok: false, reason: 'CONVERSATION_URL_MISSING' };
   if (urls.length > 1) return { ok: false, reason: 'CONVERSATION_URL_AMBIGUOUS' };
-  const conversationId = getDoubaoConversationId(urls[0]);
-  return conversationId
-    ? { ok: true, url: urls[0], conversationId, source: 'artifact' }
-    : { ok: false, reason: 'CONVERSATION_URL_MISSING' };
+  const url = urls[0];
+  return { ok: true, url, conversationId: url.slice(url.lastIndexOf('/') + 1), source: 'artifact' };
 }
 
 /** 切换账号后有界等待该账号的常驻 WebView 完成注册和就绪。 */
@@ -135,6 +135,7 @@ export async function openTaskConversation(
   navigator: ConversationNavigator,
   targetUrl: string,
   options: {
+    platform?: Account['platform'];
     refreshIfAlreadyOpen?: boolean;
     timeoutMs?: number;
     intervalMs?: number;
@@ -142,10 +143,11 @@ export async function openTaskConversation(
     wait?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<ConversationNavigationResult> {
-  const normalizedTarget = normalizeDoubaoConversationUrl(targetUrl);
+  const normalize = options.platform === 'dola' ? normalizeDolaConversationUrl : normalizeDoubaoConversationUrl;
+  const normalizedTarget = normalize(targetUrl);
   if (!normalizedTarget) return { ok: false, reason: 'INVALID_TARGET' };
   try {
-    if (isSameDoubaoConversation(navigator.getURL(), normalizedTarget)) {
+    if (normalize(navigator.getURL()) === normalizedTarget) {
       if (!options.refreshIfAlreadyOpen) return { ok: true, url: normalizedTarget };
       navigator.reload();
     } else {
@@ -162,7 +164,7 @@ export async function openTaskConversation(
   const deadline = now() + timeoutMs;
   await wait(Math.min(intervalMs, timeoutMs));
   while (now() <= deadline) {
-    if (isSameDoubaoConversation(navigator.getURL(), normalizedTarget)) return { ok: true, url: normalizedTarget };
+    if (normalize(navigator.getURL()) === normalizedTarget) return { ok: true, url: normalizedTarget };
     if (now() >= deadline) break;
     await wait(Math.min(intervalMs, Math.max(0, deadline - now())));
   }

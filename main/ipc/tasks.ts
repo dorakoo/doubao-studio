@@ -6,7 +6,6 @@
 
 import { app, ipcMain, dialog, session, webContents } from 'electron';
 import type { WebContents } from 'electron';
-import { hasDolaVideoAccess } from '../utils/dolaVideoAccess';
 import { captureNativeDolaVideo } from '../utils/nativeDolaDownload';
 import { stat } from 'node:fs/promises';
 import { extname, isAbsolute } from 'node:path';
@@ -111,13 +110,9 @@ function locateTaskForLocalControl(locator: LocalControlTaskLocator): Task | nul
 export function assignTaskForLocalControl(
   locator: LocalControlTaskLocator & { accountId: string },
 ): { success: boolean; code: string } {
-  const accounts = readJSON<Array<{ id?: unknown; platform?: unknown }>>('accounts.json', []);
-  const account = accounts.find((item) => item.id === locator.accountId);
-  if (!account) {
+  const accounts = readJSON<Array<{ id?: unknown }>>('accounts.json', []);
+  if (!accounts.some((item) => item.id === locator.accountId)) {
     return { success: false, code: 'ACCOUNT_NOT_FOUND' };
-  }
-  if (account.platform === 'dola' && (typeof account.id !== 'string' || !hasDolaVideoAccess(account.id))) {
-    return { success: false, code: 'PLATFORM_NOT_VERIFIED' };
   }
   if (!locateTaskForLocalControl(locator)) return { success: false, code: 'TASK_SCOPE_MISMATCH' };
   const result = taskService.assign({ taskId: locator.taskId, accountId: locator.accountId });
@@ -431,7 +426,7 @@ async function saveDolaVideo(sender: WebContents, params: DolaCaptureRequest): P
   const run = task?.runtime;
   if (!task || !run || run.runId !== params.runId || run.provider !== 'dola' ||
     task.status !== 'generating' || task.lock?.ownerId !== run.runId ||
-    Date.parse(task.lock.expiresAt) <= Date.now() || !hasDolaVideoAccess(task.assignedAccountId) ||
+    Date.parse(task.lock.expiresAt) <= Date.now() ||
     !matchesDolaDuration(params.durationSeconds, task.videoConfig?.duration)) {
     return { success: false, error: 'Dola 下载任务、时长或租约无效' };
   }

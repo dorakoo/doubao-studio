@@ -23,7 +23,6 @@ import {
 } from '@ant-design/icons';
 import { Input, Modal, Dropdown, message, Empty, Tooltip, Segmented } from 'antd';
 import type { MenuProps } from 'antd';
-import { hasDolaVideoAccess } from '../utils/dolaManual';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
 import { AUTO_STATE_DISPLAY } from '../types';
@@ -90,9 +89,6 @@ export const AccountList: React.FC = () => {
     (accountId: string): { label: string; color: string; animated: boolean; detail: string } => {
       const autoState = accountAutomationState[accountId] as AutomationState | undefined;
       const account = accounts.find((item) => item.id === accountId);
-      if (account?.platform === 'dola' && !hasDolaVideoAccess(account.id)) {
-        return { label: '网页手动', color: '#94a3b8', animated: false, detail: '' };
-      }
       if (autoState && autoState !== 'idle') {
         const display = AUTO_STATE_DISPLAY[autoState] || AUTO_STATE_DISPLAY.idle;
         return {
@@ -298,7 +294,7 @@ export const AccountList: React.FC = () => {
         key: 'availability-check',
         label: availabilityChecking[account.id] ? '正在检测可用性…' : '立即检测可用性',
         icon: <SafetyCertificateOutlined />,
-        disabled: (account.platform === 'dola' && !hasDolaVideoAccess(account.id)) || !!availabilityChecking[account.id],
+        disabled: !!availabilityChecking[account.id],
         onClick: () => {
           if (handleSelectAccount(account.id)) requestAvailabilityCheck(account.id);
         },
@@ -306,7 +302,6 @@ export const AccountList: React.FC = () => {
       {
         key: 'refresh',
         label: '清除登录并刷新',
-        disabled: account.platform === 'dola' && !hasDolaVideoAccess(account.id),
         icon: <ReloadOutlined />,
         onClick: () => handleRefreshAccount(account),
       },

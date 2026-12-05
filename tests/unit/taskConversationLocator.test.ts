@@ -46,7 +46,7 @@ describe('任务原会话定位', () => {
     )).toBe(true);
   });
 
-  it('定位器只允许豆包账号，Dola 保持 fail-closed', () => {
+  it('豆包原提交观察链只用于豆包账号', () => {
     expect(supportsDoubaoConversationLocator('doubao')).toBe(true);
     expect(supportsDoubaoConversationLocator(undefined)).toBe(true);
     expect(supportsDoubaoConversationLocator('dola')).toBe(false);
@@ -55,6 +55,20 @@ describe('任务原会话定位', () => {
   it('优先使用 runtime 的具体会话', () => {
     expect(resolveTaskConversationTarget(task('https://www.doubao.com/chat/runtime-1')))
       .toMatchObject({ ok: true, source: 'runtime', conversationId: 'runtime-1' });
+  });
+
+  it('打开 Dola 原会话时只允许选定平台的会话地址', async () => {
+    const url = 'https://www.dola.com/chat/1234567890123456';
+    const run = task(url + '?from=task');
+    expect(resolveTaskConversationTarget(run, 'dola')).toMatchObject({ ok: true, url });
+    expect(resolveTaskConversationTarget(run, 'doubao')).toMatchObject({ ok: false });
+    let current = 'https://www.dola.com/chat/';
+    const navigator = { getURL: () => current, loadURL: vi.fn((next: string) => { current = next; }), reload: vi.fn() };
+    await expect(openTaskConversation(navigator, 'https://www.doubao.com/chat/1234567890123456', { platform: 'dola' }))
+      .resolves.toEqual({ ok: false, reason: 'INVALID_TARGET' });
+    await expect(openTaskConversation(navigator, url, { platform: 'dola', wait: async () => {} })).resolves.toEqual({ ok: true, url });
+    expect(navigator.loadURL).toHaveBeenCalledExactlyOnceWith(url);
+    expect(navigator.reload).not.toHaveBeenCalled();
   });
 
   it('acceptance binding 与 runtime 同 run 同会话时可恢复', () => {

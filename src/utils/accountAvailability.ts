@@ -1,4 +1,3 @@
-import { hasDolaVideoAccess } from './dolaManual';
 import type {
   AccountAvailability,
   AccountAvailabilitySource,
@@ -14,7 +13,6 @@ export interface AccountAvailabilityEvidence {
   hasUsableEditor?: boolean;
   hasLoginControl?: boolean;
   hasAuthenticatedControl?: boolean;
-  allowDolaVideo?: boolean;
   documentReady?: boolean;
   loadError?: boolean;
 }
@@ -130,13 +128,9 @@ export function classifyAccountAvailability(
     return result('login_required', 'login_required', '账号需要重新登录，登录完成后请重新检测', checkedAt, source);
   }
 
-  if (evidence.platform === 'dola' && !evidence.allowDolaVideo) {
-    return result('unknown', 'manual_workflow', '请在 Dola 官方网页核对登录状态', checkedAt, source);
-  }
-
   if (evidence.hasUsableEditor) {
     // 豆包匿名页也提供输入框，“登录”按钮却可能在 SPA 启动后数秒才出现。
-    // Doubao 必须同时看到已登录导航证据，否则保持 unknown 等待稳定化复检。
+    // 两个平台都需要已登录导航证据，否则保持 unknown 等待复检。
     if (!evidence.hasAuthenticatedControl) {
       return result('unknown', 'authentication_unconfirmed', '已看到输入区，但尚未确认登录身份，正在自动复检', checkedAt, source);
     }
@@ -211,7 +205,6 @@ export async function probeAccountAvailability(
   platform: AccountPlatform,
   source: AccountAvailabilitySource,
   timeoutMs: number = 6000,
-  accountId?: string,
 ): Promise<AccountAvailability> {
   const checkedAt = new Date().toISOString();
   let url = '';
@@ -221,7 +214,7 @@ export async function probeAccountAvailability(
       webview.executeJavaScript(PAGE_EVIDENCE_SCRIPT),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('availability_probe_timeout')), timeoutMs)),
     ]) as Omit<AccountAvailabilityEvidence, 'platform' | 'url'>;
-    return classifyAccountAvailability({ ...page, platform, url, allowDolaVideo: hasDolaVideoAccess(accountId) }, source, checkedAt);
+    return classifyAccountAvailability({ ...page, platform, url }, source, checkedAt);
   } catch {
     // executeJavaScript 暂不可用不等于网络失败；只有 Webview 的 did-fail-load
     // 事件能提供权威加载失败证据。正确平台 URL 下继续保持 unknown 并复检。

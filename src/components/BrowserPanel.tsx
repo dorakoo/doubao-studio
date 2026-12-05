@@ -9,9 +9,9 @@
  */
 
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { Button, Input, message, Modal, notification, Switch, Tooltip } from 'antd';
+import { Input, message, Modal, notification, Switch, Tooltip } from 'antd';
 import type { Account, AccountAvailability, AccountAvailabilitySource, Task, TaskUpdateInput } from '../types';
-import { DOLA_HOME, hasDolaVideoAccess, isDolaManualAccount, validateDolaVideoTask } from '../utils/dolaManual';
+import { validateDolaVideoTask } from '../utils/dolaManual';
 import { createDolaNativeVideoPage, DolaVideoError, runDolaNativeVideo } from '../automation/dolaNativeVideo';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
@@ -241,7 +241,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     const sequence = (availabilityProbeSequenceRef.current[accountId] || 0) + 1;
     availabilityProbeSequenceRef.current[accountId] = sequence;
     try {
-      const availability = await probeAccountAvailability(webview, account.platform || 'doubao', source, undefined, accountId);
+      const availability = await probeAccountAvailability(webview, account.platform || 'doubao', source);
       // webview 被刷新/删除时丢弃旧实例的迟到结果。
       if (
         registryRef.current.get(accountId) !== webview ||
@@ -634,7 +634,6 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   // ---- webview 池动态管理（账号增删同步） ----
   const isDola = getAccountHost(activeAccount) === 'dola.com';
-  const isDolaManual = isDolaManualAccount(activeAccount);
   const accountsKey = accounts.map(a => a.id).join(',');
   useEffect(() => {
     const container = poolRef.current;
@@ -694,7 +693,6 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
   // ---- 创建单个 webview ----
   const createWebview = (account: Account, container: HTMLDivElement) => {
     if (registryRef.current.has(account.id)) return;
-    if (account.platform === 'dola' && !hasDolaVideoAccess(account.id)) return;
 
     const accId = account.id;
     const scope = createWebviewResourceScope();
@@ -916,7 +914,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (Object.values(useTaskStore.getState().accountBusy).some(Boolean)) return;
       const selectedId = useAccountStore.getState().selectedAccountId;
       const candidate = useAccountStore.getState().accounts.find((account) =>
-        (account.platform !== 'dola' || hasDolaVideoAccess(account.id)) && account.id !== selectedId &&
+        account.id !== selectedId &&
         !registryRef.current.has(account.id) &&
         !backgroundAuditedRef.current.has(account.id) &&
         !useTaskStore.getState().executingTasks[account.id],
@@ -1110,8 +1108,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       const task = (event as CustomEvent<{ task: Task }>).detail?.task;
       const accountId = task?.assignedAccountId;
       const account = useAccountStore.getState().accounts.find((item) => item.id === accountId);
-      const conversationTarget = resolveTaskConversationTarget(task);
-      if (!accountId || !account || !supportsDoubaoConversationLocator(account.platform) || !conversationTarget.ok) {
+      const conversationTarget = resolveTaskConversationTarget(task, account?.platform);
+      if (!accountId || !account || !conversationTarget.ok) {
         message.warning('该任务没有可验证的原会话地址');
         return;
       }
@@ -1124,7 +1122,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         message.warning('账号页面未能及时就绪，未跳转到其它会话');
         return;
       }
-      const navigation = await openTaskConversation(webview, conversationTarget.url);
+      const navigation = await openTaskConversation(webview, conversationTarget.url, { platform: account.platform });
       if (navigation.ok) message.success('已打开任务对应的原会话');
       else message.warning('无法安全打开任务对应的原会话，未跳转到新会话');
     };
@@ -2113,7 +2111,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   return (
     <div className="browser-panel">
-      {!isDolaManual && <div className="browser-toolbar">
+      <div className="browser-toolbar">
         <div className="browser-nav-buttons">
           <button onClick={handleGoBack} title="后退">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -2131,7 +2129,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
               <path d="M2 3v3h3M14 13v-3h-3" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <button onClick={handleGoHome} title="回到豆包首页">
+          <button onClick={handleGoHome} title="回到平台首页">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
               <path d="M2 6l6-4.5L14 6v7.5a.5.5 0 01-.5.5h-3.5V9H6v5H2.5a.5.5 0 01-.5-.5V6z" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinejoin="round" />
             </svg>
@@ -2199,7 +2197,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </span>
         </Tooltip>
         </>}
-      </div>}
+      </div>
 
       <Modal
         open={publicShareDialogOpen && !isDola}
@@ -2220,14 +2218,6 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       </Modal>
 
       <div className="browser-viewport">
-        {isDolaManual && (
-          <div className="browser-panel-empty" style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
-            <div className="browser-empty-content">
-              <p>请在浏览器核对 Dola 登录账号。对话、图片和视频的结果可在任务详情中登记。</p>
-              <Button type="primary" href={DOLA_HOME} target="_blank" rel="noreferrer">打开 Dola 官方网页</Button>
-            </div>
-          </div>
-        )}
         {!activeAccount && (
           <div className="browser-panel-empty" style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
             <div className="browser-empty-content"><p>正在为任务准备账号页面…</p></div>

@@ -60,4 +60,14 @@ describe('Dola 原生视频运行链', () => {
     await expect(runDolaNativeVideo(actions, 4)).rejects.toThrow('写盘失败');
     expect(actions.submit).not.toHaveBeenCalled();
   });
+
+  it('第二次回读出现升级确认时保留提交意图且零发送', async () => {
+    const actions = fixture();
+    const initial = await actions.preflight();
+    actions.preflight = vi.fn<NativeVideoActions['preflight']>()
+      .mockResolvedValueOnce(initial).mockResolvedValueOnce({ ok: false, block: 'membership_required' });
+    await expect(runDolaNativeVideo(actions, 4)).rejects.toMatchObject({ code: 'membership_required' });
+    expect(actions.recordIntent).toHaveBeenCalledTimes(1);
+    expect(actions.submit).not.toHaveBeenCalled();
+  });
 });

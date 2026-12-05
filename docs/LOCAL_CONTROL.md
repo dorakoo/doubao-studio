@@ -71,7 +71,7 @@
 
 指派只保存账号，不会 arm、启动或触发网页动作；执行仍须使用新的 `requestId` 单独调用 `start`。下载只接受 URL 路径中的稳定 `artifactId`，远程 URL 与保存目录均从应用台账和设置读取。请求体传入 `url`、`saveDir` 或 `directory` 会被拒绝。下载响应只返回结果码、下载任务 ID 和字节数，不返回远程 URL或本地绝对路径。
 
-`GET /v1/accounts` 只返回账号稳定 ID、显示名、平台、脱敏健康/可用性、预测剩余额度、忙碌状态及是否需要人工操作；不会返回 partition、Cookie、Token、Session、头像地址、页面 URL或网页诊断文本。Dola 额外返回 `videoAutomation`，其中 `access`、`model`、秒数范围与 `quota` 表示本机候选能力和即时回读要求。默认禁止自动指派，远端无授权配置时控制面指派返回 `PLATFORM_NOT_VERIFIED`。授权账号的外部 Agent 使用相同的 `assign`、`start` 和状态查询入口，每个 Dola 任务显式启动。请轮询任务终态，`START_ACCEPTED` 表示本机已接收启动请求。额度不可核对时任务暂停，`errorCode=dola_quota_unconfirmed`。
+`GET /v1/accounts` 返回账号稳定 ID、显示名、平台、脱敏健康与可用性、预测剩余额度、忙碌状态及是否需要人工操作。Dola 额外返回 `videoAutomation`，描述当前支持的模型、文本输入、时长和即时额度回读。外部 Agent 使用相同的 `assign`、`start` 和状态查询入口，每个 Dola 任务显式启动。`START_ACCEPTED` 表示本机已接收启动请求，仍需轮询终态。不支持的任务配置返回 `PLATFORM_TASK_UNSUPPORTED`。额度不可核对时暂停，`errorCode=dola_quota_unconfirmed`。
 
 Dola 通过网页原生下载生成本机台账时，`GET .../artifacts` 返回稳定产物 ID、`locallySaved` 和播放器时长。相同的单产物下载接口回读已保存的受绑定文件，返回 `ARTIFACT_ALREADY_SAVED`、下载记录 ID 和字节数。控制响应不暴露本机路径或平台原对话。
 

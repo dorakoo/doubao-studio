@@ -31,7 +31,7 @@ import {
   StopOutlined,
   FileExcelOutlined,
 } from '@ant-design/icons';
-import { hasDolaVideoAccess } from '../utils/dolaManual';
+import { validateDolaVideoTask } from '../utils/dolaManual';
 import { useTaskStore, isDependencyBlockedTask, describeDependencyBlock } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
 import { useProjectStore } from '../store/useProjectStore';
@@ -488,7 +488,7 @@ const TaskConsole: React.FC = () => {
     const task = tasks.find((t) => t.id === taskId);
     const mustReconcile = requiresSubmissionReconciliation(task);
     const isDola = accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola');
-    const canRetry = task && (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && !mustReconcile && !isDependencyBlockedTask(task) && (
+    const canRetry = task && (!isDola || !validateDolaVideoTask(task)) && !mustReconcile && !isDependencyBlockedTask(task) && (
       task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification'
     );
@@ -607,7 +607,7 @@ const TaskConsole: React.FC = () => {
       'manual_submission_observing'].includes(task.status);
     const isQueued = task.status === 'queued';
     const isDola = accounts.some((account) => account.id === task.assignedAccountId && account.platform === 'dola');
-    const canStart = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+    const canStart = (!isDola || !validateDolaVideoTask(task)) && isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
     const taskMode = task.mode || 'chat';
 
     return (
@@ -1199,7 +1199,7 @@ const TaskConsole: React.FC = () => {
       </Modal>
 
       <Modal
-        title={isEditingDola ? '编辑 Dola 手动任务' : '编辑提示词并重新运行'}
+        title={isEditingDola ? '编辑 Dola 任务' : '编辑提示词并重新运行'}
         open={!!editingTask}
         onOk={handleEditAndRerun}
         onCancel={resetEditingTask}

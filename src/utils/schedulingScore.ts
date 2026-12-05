@@ -5,7 +5,7 @@
 
 import type { Account, GenerationMode } from '../types';
 import { getVideoQuotaRemaining } from './videoQuota';
-import { DOLA_MANUAL_LABEL } from './dolaManual';
+import { DOLA_EXPLICIT_START } from './dolaManual';
 import { getAvailabilityBlockReason } from './accountAvailability';
 
 export function getAutomaticSchedulingBlockReason(
@@ -15,7 +15,7 @@ export function getAutomaticSchedulingBlockReason(
   reservedVideoUnits: number = 0,
   now: number = Date.now(),
 ): string | null {
-  if (account.platform === 'dola') return DOLA_MANUAL_LABEL;
+  if (account.platform === 'dola') return DOLA_EXPLICIT_START;
   const health = account.health;
   if (account.status === 'error') return '账号状态异常';
   const availabilityBlock = getAvailabilityBlockReason(health?.availability);
