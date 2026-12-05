@@ -38,8 +38,11 @@ export async function captureNativeDolaVideo(
 ): Promise<number> {
   const expectedUrl = guest.getURL();
   const temporary = file + '.' + jobId + '.part';
-  const getPoint = (kind: 'video' | 'download'): Promise<NativeDownloadPoint | null> =>
-    guest.executeJavaScript('(' + locateCardControl.toString() + ')(' + JSON.stringify(kind) + ')') as Promise<NativeDownloadPoint | null>;
+  const getPoint = async (kind: 'video' | 'download'): Promise<NativeDownloadPoint | null> => {
+    const point = await guest.executeJavaScript('(' + locateCardControl.toString() + ')(' + JSON.stringify(kind) + ')') as NativeDownloadPoint | null;
+    const zoom = guest.getZoomFactor();
+    return point && { x: Math.round(point.x * zoom), y: Math.round(point.y * zoom) };
+  };
   const media = await getPoint('video');
   if (!media) throw new Error('无法在原对话定位唯一视频');
   guest.sendInputEvent({ type: 'mouseMove', ...media });

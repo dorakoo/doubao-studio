@@ -17,6 +17,11 @@ type PageData = {
   duration?: number;
 };
 type VideoConfig = NonNullable<Task['videoConfig']>;
+const DOLA_FULL_CONTROLS_WIDTH = 1280;
+const DOLA_CONTROL_NAMES: Record<Operation, string> = {
+  openVideo: '视频入口', openModel: '模型按钮', selectModel: '模型选项', openOptions: '视频参数',
+  selectRatio: '画面比例', durationPoint: '时长滑块', focusPrompt: '提示词输入区', preflight: '发送回读', observe: '生成结果',
+};
 
 export class DolaVideoError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
@@ -100,10 +105,9 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
     const hit = document.elementFromPoint(x, y);
     return hit && el.contains(hit) ? { x, y } : undefined;
   };
-  const click = (el: HTMLElement | undefined): PageData => {
-    if (!el || !point(el)) return denied;
-    el.click();
-    return { ok: true };
+  const target = (el: HTMLElement | undefined): PageData => {
+    const position = point(el);
+    return position ? { ok: true, point: position } : denied;
   };
 
   const preflight = (): PageData => {
@@ -125,17 +129,17 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
   };
   switch (operation) {
     case 'openVideo':
-      return model() ? { ok: true } : click(select(root, 'button', (el) => text(el) === '视频生成'));
+      return model() ? { ok: true } : target(select(root, 'button', (el) => text(el) === '视频生成'));
     case 'openModel':
       if (/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(model() || root))) return { ok: true };
-      return click(model());
+      return target(model());
     case 'selectModel':
       if (/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(model() || root))) return { ok: true };
-      return menu ? click(select(menu, '[role="menuitem"]', (el) => /^Dreamina Seedance 2\.0 Fast(?:\s|快速|$)/.test(text(el)))) : denied;
+      return menu ? target(select(menu, '[role="menuitem"]', (el) => /^Dreamina Seedance 2\.0 Fast(?:\s|快速|$)/.test(text(el)))) : denied;
     case 'openOptions':
-      return click(options());
+      return target(options());
     case 'selectRatio':
-      return menu ? click(select(menu, 'button', (el) => text(el) === config.aspectRatio)) : denied;
+      return menu ? target(select(menu, 'button', (el) => text(el) === config.aspectRatio)) : denied;
     case 'durationPoint': {
       const optionsMenu = menu || select(document, '[role="menu"]', () => true);
       return { ok: true, point: optionsMenu ? point(select(optionsMenu, '[role="slider"]', () => true)) : undefined };
@@ -151,6 +155,7 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
 
 export interface NativeVideoActions {
   prepare: () => Promise<void>;
+  restoreViewport?: () => void;
   preflight: () => Promise<PageData>;
   recordIntent: () => Promise<void>;
   submit: (point: Point) => Promise<void>;
@@ -166,24 +171,28 @@ export interface NativeVideoActions {
 /** 从第一次记录提交意图起，错误和超时只能回读，不能重新提交。 */
 export async function runDolaNativeVideo(actions: NativeVideoActions, expectedSeconds: number): Promise<void> {
   actions.signal.throwIfAborted();
-  await actions.prepare();
-  const preflight = await actions.preflight();
-  checkPageBlock(preflight);
-  if (!preflight.ok || !preflight.point) throw new DolaVideoError('page_changed', 'Dola 生成前控件回读未通过');
-  if (!Number.isSafeInteger(preflight.remaining) || !Number.isSafeInteger(preflight.cost) || !preflight.cost || preflight.cost < 0) {
-    throw new DolaVideoError('dola_quota_unconfirmed', 'Dola 页面未提供可核对的免费剩余次数和本次消耗');
-  }
-  if ((preflight.remaining ?? 0) < preflight.cost) throw new DolaVideoError('quota_exhausted', 'Dola 免费额度不足');
+  try {
+    await actions.prepare();
+    const preflight = await actions.preflight();
+    checkPageBlock(preflight);
+    if (!preflight.ok || !preflight.point) throw new DolaVideoError('page_changed', 'Dola 生成前控件回读未通过');
+    if (!Number.isSafeInteger(preflight.remaining) || !Number.isSafeInteger(preflight.cost) || !preflight.cost || preflight.cost < 0) {
+      throw new DolaVideoError('dola_quota_unconfirmed', 'Dola 页面未提供可核对的免费剩余次数和本次消耗');
+    }
+    if ((preflight.remaining ?? 0) < preflight.cost) throw new DolaVideoError('quota_exhausted', 'Dola 免费额度不足');
 
-  await actions.recordIntent();
-  actions.signal.throwIfAborted();
-  const confirmed = await actions.preflight();
-  checkPageBlock(confirmed);
-  if (!confirmed.ok || !confirmed.point || confirmed.remaining !== preflight.remaining || confirmed.cost !== preflight.cost) {
-    throw new DolaVideoError('submission_uncertain', 'Dola 持久化提交意图后页面发生变化');
+    await actions.recordIntent();
+    actions.signal.throwIfAborted();
+    const confirmed = await actions.preflight();
+    checkPageBlock(confirmed);
+    if (!confirmed.ok || !confirmed.point || confirmed.remaining !== preflight.remaining || confirmed.cost !== preflight.cost) {
+      throw new DolaVideoError('submission_uncertain', 'Dola 持久化提交意图后页面发生变化');
+    }
+    actions.signal.throwIfAborted();
+    await actions.submit(confirmed.point);
+  } finally {
+    actions.restoreViewport?.();
   }
-  actions.signal.throwIfAborted();
-  await actions.submit(confirmed.point);
   await observeDolaResult(actions, expectedSeconds);
 }
 
@@ -223,28 +232,37 @@ export async function observeDolaResult(
 
 export function createDolaNativeVideoPage(
   webview: HTMLWebViewElement, task: Task, pause: (ms: number) => Promise<void>,
-): Pick<NativeVideoActions, 'prepare' | 'preflight' | 'submit' | 'observe' | 'getUrl'> {
+): Pick<NativeVideoActions, 'prepare' | 'restoreViewport' | 'preflight' | 'submit' | 'observe' | 'getUrl'> {
   const config = task.videoConfig;
   if (!config) throw new DolaVideoError('page_changed', 'Dola 视频参数缺失');
+  const native = webview as unknown as Pick<WebviewTag, 'sendInputEvent' | 'getZoomFactor' | 'setZoomFactor'>;
+  let originalZoom: number | undefined;
+  const readViewport = async (): Promise<number> =>
+    await webview.executeJavaScript('location.origin === "https://www.dola.com" ? innerWidth : 0') as number;
   const read = async (operation: Operation): Promise<PageData> => {
     const expression = '(' + readDolaPage.toString() + ')(' +
       [operation, task.prompt, config].map((item) => JSON.stringify(item)).join(',') + ')';
     return webview.executeJavaScript(expression) as Promise<PageData>;
   };
+  const click = async (point: Point): Promise<void> => {
+    const zoom = native.getZoomFactor();
+    const x = Math.round(point.x * zoom);
+    const y = Math.round(point.y * zoom);
+    await native.sendInputEvent({ type: 'mouseMove', x, y });
+    await native.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await native.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  };
   const waitFor = async (operation: Operation): Promise<PageData> => {
     for (let count = 0; count < 12; count++) {
       const result = await read(operation).catch((): PageData => ({ ok: false }));
       checkPageBlock(result);
-      if (result.ok) return result;
+      if (result.ok) {
+        if (result.point) await click(result.point);
+        return result;
+      }
       await pause(700);
     }
-    throw new DolaVideoError('page_changed', 'Dola 网页控件不可用');
-  };
-  const native = webview as unknown as Pick<WebviewTag, 'sendInputEvent'>;
-  const click = async ({ x, y }: Point): Promise<void> => {
-    await native.sendInputEvent({ type: 'mouseMove', x, y });
-    await native.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-    await native.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    throw new DolaVideoError('page_changed', `Dola 的${DOLA_CONTROL_NAMES[operation]}未能稳定回读`);
   };
   const key = async (keyCode: string, modifiers?: InputEvent['modifiers']): Promise<void> => {
     await native.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
@@ -253,6 +271,21 @@ export function createDolaNativeVideoPage(
   return {
     prepare: async (): Promise<void> => {
       await webview.loadURL(DOLA_HOME);
+      const viewportWidth = await readViewport();
+      if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+        throw new DolaVideoError('page_changed', 'Dola 无法核对窗口宽度');
+      }
+      if (viewportWidth < DOLA_FULL_CONTROLS_WIDTH) {
+        // 窄布局会把模型和时长折叠成无名称图标，临时展开带标签的原生控件。
+        originalZoom = native.getZoomFactor();
+        native.setZoomFactor(originalZoom * viewportWidth / DOLA_FULL_CONTROLS_WIDTH);
+        for (let count = 0; count < 12; count++) {
+          // 缩放命令与页面布局更新分别完成；等调整后的坐标生效，再定位网页控件。
+          if (await readViewport() >= DOLA_FULL_CONTROLS_WIDTH - 4) break;
+          if (count === 11) throw new DolaVideoError('page_changed', 'Dola 的完整视频控件布局未能展开');
+          await pause(100);
+        }
+      }
       await waitFor('openVideo');
       await waitFor('openModel');
       await waitFor('selectModel');
@@ -271,6 +304,11 @@ export function createDolaNativeVideoPage(
       await waitFor('focusPrompt');
       await key('A', ['control']);
       await webview.insertText(task.prompt);
+    },
+    restoreViewport: (): void => {
+      if (originalZoom === undefined || !webview.isConnected) return;
+      native.setZoomFactor(originalZoom);
+      originalZoom = undefined;
     },
     preflight: () => read('preflight'),
     submit: click,

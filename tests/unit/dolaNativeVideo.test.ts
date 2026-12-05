@@ -6,6 +6,7 @@ function fixture(): NativeVideoActions {
   const point = { x: 10, y: 20 };
   return {
     prepare: vi.fn(async (): Promise<void> => {}),
+    restoreViewport: vi.fn((): void => {}),
     preflight: vi.fn(async () => ({ ok: true, remaining: 2, cost: 1, point })),
     recordIntent: vi.fn(async (): Promise<void> => {}),
     submit: vi.fn(async (): Promise<void> => {}),
@@ -37,6 +38,8 @@ describe('Dola 原生视频运行链', () => {
     expect(actions.preflight).toHaveBeenCalledTimes(2);
     expect(actions.recordIntent).toHaveBeenCalledBefore(actions.submit as ReturnType<typeof vi.fn>);
     expect(actions.submit).toHaveBeenCalledTimes(1);
+    expect(actions.submit).toHaveBeenCalledBefore(actions.restoreViewport as ReturnType<typeof vi.fn>);
+    expect(actions.restoreViewport).toHaveBeenCalledBefore(actions.observe as ReturnType<typeof vi.fn>);
     expect(actions.recordReceipt).toHaveBeenCalledBefore(actions.download as ReturnType<typeof vi.fn>);
     expect(actions.download).toHaveBeenCalledTimes(1);
     expect(actions.download).toHaveBeenCalledWith(4.096);
@@ -51,6 +54,7 @@ describe('Dola 原生视频运行链', () => {
     await expect(runDolaNativeVideo(actions, 4)).rejects.toMatchObject({ code });
     expect(actions.recordIntent).not.toHaveBeenCalled();
     expect(actions.submit).not.toHaveBeenCalled();
+    expect(actions.restoreViewport).toHaveBeenCalledTimes(1);
   });
 
   it('回读遇到平台失败或时长不匹配时保持单次发送且不下载', async () => {
