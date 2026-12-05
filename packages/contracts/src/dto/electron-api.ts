@@ -80,6 +80,7 @@ import type {
  * - src/types/electron.d.ts 通过 `import type { ElectronAPI }` 声明全局 Window
  */
 export interface ElectronAPI {
+  readonly dolaVideoAccountIds: readonly string[];
   // ---- 本机受控自动化桥（不暴露网页、Cookie、Session 或任意脚本能力） ----
   control: {
     onCommand: (handler: (command: {
@@ -135,6 +136,9 @@ export interface ElectronAPI {
       projectId?: string
     ) => Promise<TaskAddResult>;
     assign: (taskId: string, accountId: string) => Promise<TaskResult>;
+    captureDolaVideo: (taskId: string, runId: string, guestId: number, durationSeconds: number) => Promise<{
+      success: boolean; task?: Task; error?: string;
+    }>;
     recordDolaResult: (params: TaskRecordDolaResultParams) => Promise<{
       success: boolean; task?: Task; error?: string;
     }>;

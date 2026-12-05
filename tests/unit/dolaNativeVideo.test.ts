@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from 'vitest';
+import { runDolaNativeVideo } from '../../src/automation/dolaNativeVideo';
+import type { NativeVideoActions } from '../../src/automation/dolaNativeVideo';
+
+function fixture(): NativeVideoActions {
+  const point = { x: 10, y: 20 };
+  return {
+    prepare: vi.fn(async (): Promise<void> => {}),
+    preflight: vi.fn(async () => ({ ok: true, remaining: 2, cost: 1, point })),
+    recordIntent: vi.fn(async (): Promise<void> => {}),
+    submit: vi.fn(async (): Promise<void> => {}),
+    observe: vi.fn(async () => ({ ok: true, receipt: true, duration: 4.096 })),
+    recordReceipt: vi.fn(async (): Promise<void> => {}),
+    getUrl: () => 'https://www.dola.com/chat/1234567890123456',
+    download: vi.fn(async (): Promise<void> => {}),
+    pause: vi.fn(async (): Promise<void> => {}),
+    signal: new AbortController().signal,
+  };
+}
+
+describe('Dola 原生视频运行链', () => {
+  it('落盘意图后单次发送，绑定回执后下载已匹配时长的成片', async () => {
+    const actions = fixture();
+    await runDolaNativeVideo(actions, 4);
+    expect(actions.preflight).toHaveBeenCalledTimes(2);
+    expect(actions.recordIntent).toHaveBeenCalledBefore(actions.submit as ReturnType<typeof vi.fn>);
+    expect(actions.submit).toHaveBeenCalledTimes(1);
+    expect(actions.recordReceipt).toHaveBeenCalledBefore(actions.download as ReturnType<typeof vi.fn>);
+    expect(actions.download).toHaveBeenCalledTimes(1);
+    expect(actions.download).toHaveBeenCalledWith(4.096);
+  });
+
+  it.each([
+    { remaining: undefined, cost: undefined, code: 'dola_quota_unconfirmed' },
+    { remaining: 0, cost: 1, code: 'quota_exhausted' },
+  ])('额度不够或不可见时拒绝提交', async ({ remaining, cost, code }) => {
+    const actions = fixture();
+    actions.preflight = async () => ({ ok: true, remaining, cost, point: { x: 10, y: 20 } });
+    await expect(runDolaNativeVideo(actions, 4)).rejects.toMatchObject({ code });
+    expect(actions.recordIntent).not.toHaveBeenCalled();
+    expect(actions.submit).not.toHaveBeenCalled();
+  });
+
+  it('回读遇到平台失败或时长不匹配时保持单次发送且不下载', async () => {
+    for (const [observation, code] of [
+      [{ ok: true, receipt: true, failure: true }, 'generation_failed'],
+      [{ ok: true, receipt: true, duration: 10 }, 'preview_mismatch'],
+    ] as const) {
+      const actions = fixture();
+      actions.observe = async () => observation;
+      await expect(runDolaNativeVideo(actions, 4)).rejects.toMatchObject({ code });
+      expect(actions.submit).toHaveBeenCalledTimes(1);
+      expect(actions.download).not.toHaveBeenCalled();
+    }
+  });
+
+  it('提交意图持久化失败时发送为零', async () => {
+    const actions = fixture();
+    actions.recordIntent = async () => { throw new Error('写盘失败'); };
+    await expect(runDolaNativeVideo(actions, 4)).rejects.toThrow('写盘失败');
+    expect(actions.submit).not.toHaveBeenCalled();
+  });
+});

@@ -45,7 +45,7 @@ Desktop UI / CLI / MCP Server / HTTP API / Third-party Agent
 | 2.4 工作流与融合 | 未开始 | CSV 依赖批次提供基础 DAG 语义 | 正式 Workflow Manifest、Webhook、连接器和插件权限模型 |
 | 3.0 平台化 | 未开始 | 无 | SQLite、Controller/Worker、团队权限与远程 API |
 
-> 2.3.9 候选新增 Dola 网页手动交接与本地结果登记。Dola 自动 Provider 仍待平台接入授权及真实端到端验证。
+> 2.3.9 候选已有 Dola 原生短视频适配和本机 Agent 接口。4 秒真实成片和下载已验证。免费账号仍缺发送前的可核对额度，真实自动闭环与原生 30 秒仍待验收。
 
 ## 版本路线
 

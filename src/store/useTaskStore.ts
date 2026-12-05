@@ -21,7 +21,7 @@ import type {
   TaskExecutionIntent,
   QualityRejectionTag,
 } from '../types';
-import { DOLA_MANUAL_LABEL } from '../utils/dolaManual';
+import { DOLA_MANUAL_LABEL, isDolaManualAccount, validateDolaVideoTask } from '../utils/dolaManual';
 import { getAssignedAccountBlockReason } from '../utils/queueAccountDecision';
 import { evaluateDependencies, isDependencyErrorCode } from '../utils/dependencyEval';
 import { useAccountStore } from './useAccountStore';
@@ -110,7 +110,7 @@ interface TaskState {
     blockedByTaskIds?: string[];
     result?: string;
   }) => Promise<boolean>;
-  completeAutomation: (taskId: string, accountId: string, resultUrl: string, outputs?: string[]) => Promise<void>;
+  completeAutomation: (taskId: string, accountId: string, resultUrl: string, outputs?: string[], savedTask?: Task) => Promise<void>;
   /** 持久化依赖阻断：写盘成功并回读一致后才更新界面，失败保持原状态 */
   markDependencyBlock: (
     taskId: string,
@@ -436,7 +436,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   retryTask: async (taskId: string) => {
     const task = get().tasks.find((item) => item.id === taskId);
-    if (useAccountStore.getState().accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola')) {
+    const account = useAccountStore.getState().accounts.find((item) => item.id === task?.assignedAccountId);
+    if (isDolaManualAccount(account)) {
       set({ error: DOLA_MANUAL_LABEL });
       return false;
     }
@@ -553,8 +554,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return false;
     }
 
-    if (useAccountStore.getState().accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola')) {
-      set({ error: DOLA_MANUAL_LABEL });
+    const startingAccount = useAccountStore.getState().accounts.find((account) => account.id === task?.assignedAccountId);
+    const platformBlock = startingAccount?.platform === 'dola' ? validateDolaVideoTask(task) : null;
+    if (platformBlock) {
+      set({ error: platformBlock });
       return false;
     }
 
@@ -854,25 +857,27 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return true;
   },
 
-  completeAutomation: async (taskId: string, accountId: string, resultUrl: string, outputs?: string[]) => {
+  completeAutomation: async (taskId: string, accountId: string, resultUrl: string, outputs?: string[], savedTask?: Task) => {
     void window.electronAPI.logs.append({ level: 'info', scope: 'automation', message: `任务完成，发现 ${outputs?.length || 1} 个产物`, taskId, accountId });
     const finalOutputs = outputs && outputs.length > 0 ? outputs : [resultUrl];
-    await window.electronAPI.tasks.updateStatus(taskId, 'done', resultUrl, finalOutputs);
-    await window.electronAPI.tasks.updateRuntime(taskId, {
-      status: 'done',
-      runtime: {
-        stage: 'completed',
-        message: '生成完成',
-        stageStartedAt: new Date().toISOString(),
-        lastHeartbeatAt: new Date().toISOString(),
-      },
-      errorInfo: null,
-    });
+    if (!savedTask) {
+      await window.electronAPI.tasks.updateStatus(taskId, 'done', resultUrl, finalOutputs);
+      await window.electronAPI.tasks.updateRuntime(taskId, {
+        status: 'done',
+        runtime: {
+          stage: 'completed',
+          message: '生成完成',
+          stageStartedAt: new Date().toISOString(),
+          lastHeartbeatAt: new Date().toISOString(),
+        },
+        errorInfo: null,
+      });
+    }
 
     const completedAt = new Date().toISOString();
     const tasks = get().tasks.map((t) =>
       t.id === taskId
-        ? {
+        ? savedTask ?? {
             ...t,
             status: 'done' as TaskStatus,
             result: resultUrl,

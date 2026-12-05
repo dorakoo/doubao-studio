@@ -26,6 +26,8 @@ declare global {
     canGoForward(): boolean;
     loadURL(url: string): void;
     getURL(): string;
+    getWebContentsId(): number;
+    insertText(text: string): Promise<void>;
     executeJavaScript(code: string): Promise<any>;
     addEventListener(
       type: string,

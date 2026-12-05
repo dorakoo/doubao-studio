@@ -67,6 +67,8 @@ function isAllowedHost(host: string | undefined, port: number): boolean {
   return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
 }
 
+import { hasDolaVideoAccess } from '../utils/dolaVideoAccess';
+
 function isAllowedOrigin(origin: string | undefined, port: number): boolean {
   if (!origin) return true;
   return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
@@ -92,7 +94,7 @@ function sanitizeTask(task: Task): Record<string, unknown> {
     stage: task.runtime?.stage,
     attempt: task.runtime?.attempt,
     errorCode: task.errorInfo?.code,
-    outputCount: task.outputs.length,
+    outputCount: task.outputs.length + (task.artifacts || []).filter((item) => item.localDownloadId).length,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -108,6 +110,11 @@ function sanitizeAccount(account: Account, tasks: Task[]): Record<string, unknow
     platform: account.platform || 'doubao',
     health: account.health?.loginState || 'unknown',
     availability,
+    ...(account.platform === 'dola' ? { videoAutomation: {
+      access: hasDolaVideoAccess(account.id) ? 'enabled_for_account' : 'authorization_required',
+      model: 'seedance-2.0-fast', minimumSeconds: 4, maximumSeconds: 10, quota: 'live_readback_required',
+      input: 'text',
+    } } : {}),
     predictedQuota: quota ? { date: quota.date, remainingUnits, exhausted: quota.exhausted, updatedAt: quota.updatedAt } : null,
     busy: account.status === 'busy' || tasks.some((task) => task.assignedAccountId === account.id && ['executing', 'generating'].includes(task.status)),
     actionRequired: availability === 'action_required'
@@ -133,7 +140,9 @@ function sanitizeArtifact(artifact: TaskArtifact, task: Task, accounts: Account[
     type: artifact.kind,
     discoveredAt: artifact.discoveredAt,
     validationState: artifact.validation?.state || 'unknown',
-    downloadAvailable: artifactDownloadAvailable(artifact) && !!account && (account.platform || 'doubao') === 'doubao',
+    ...(artifact.localDownloadId ? { locallySaved: true, durationSeconds: artifact.durationSeconds } : {}),
+    downloadAvailable: !!artifact.localDownloadId ||
+      (artifactDownloadAvailable(artifact) && !!account && (account.platform || 'doubao') === 'doubao'),
   };
 }
 

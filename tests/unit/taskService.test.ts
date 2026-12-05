@@ -17,6 +17,21 @@ function fixture(initial: Task[] = []) {
   return { service, stored: () => stored };
 }
 
+describe('Dola 自动运行恢复', () => {
+  it('重启后保留已记提交意图，阻止重发、改派及编辑重跑', () => {
+    const task = withRuntime({ ...base('dola', 'executing'), assignedAccountId: 'dola-account' }, 'submitting');
+    if (!task.runtime) throw new Error('缺少测试快照');
+    task.runtime.provider = 'dola';
+    task.runtime.submittedAt = '2026-12-05T08:00:00.000Z';
+    const { service, stored } = fixture([task]);
+    expect(service.recoverInterruptedTasks().success).toBe(true);
+    expect(stored()[0]).toMatchObject({ status: 'paused', errorInfo: { code: 'submission_uncertain' } });
+    expect(service.retry(task.id).success).toBe(false);
+    expect(service.assign({ taskId: task.id, accountId: 'other' }).success).toBe(false);
+    expect(service.update({ taskId: task.id, updates: { prompt: 'updated' } }).success).toBe(false);
+  });
+});
+
 describe('Dola 本地结果登记', () => {
   it.each([
     { kind: 'chat', text: '手动从官方网页复制的内容' },

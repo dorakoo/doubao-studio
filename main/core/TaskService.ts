@@ -308,6 +308,9 @@ export class TaskService {
     const task = tasks.find((item) => item.id === params.taskId);
     if (!task) return { success: false, error: '任务不存在' };
     if (ACTIVE.has(task.status)) return { success: false, error: '任务正在自动化执行中，无法重新指派' };
+    if (task.runtime?.provider === 'dola' && requiresSubmissionReconciliation(task)) {
+      return { success: false, error: 'Dola 任务须先核对原对话，再重新指派' };
+    }
     task.assignedAccountId = params.accountId;
     // 指派本身永远不是执行授权；需要执行时必须显式 armTasks。
     this.resetTaskForQueue(task, this.now(), 'hold');
@@ -320,6 +323,9 @@ export class TaskService {
     if (!tasks) return { success: false, error: WRITE_ERROR };
     const task = tasks.find((item) => item.id === params.taskId);
     if (!task) return { success: false, error: '任务不存在' };
+    if (task.runtime?.provider === 'dola' && requiresSubmissionReconciliation(task)) {
+      return { success: false, error: 'Dola 任务须先核对原对话，再编辑重跑' };
+    }
     const prompt = params.updates?.prompt?.trim();
     if (!prompt) return { success: false, error: '提示词不能为空' };
     task.prompt = prompt;
@@ -327,6 +333,36 @@ export class TaskService {
     task.attachments = params.updates.attachments?.length ? params.updates.attachments : undefined;
     task.audioAttachment = params.updates.audioAttachment || undefined;
     this.resetTaskForQueue(task, this.now(), 'hold');
+    if (!this.persist(tasks)) return { success: false, error: WRITE_ERROR };
+    return { success: true, data: task };
+  }
+
+  completeDolaVideo(taskId: string, accountId: string, runId: string, artifact: TaskArtifact): TaskServiceResult<Task> {
+    const tasks = this.readTasks();
+    if (!tasks) return { success: false, error: WRITE_ERROR };
+    const task = tasks.find((item) => item.id === taskId);
+    const run = task?.runtime;
+    if (!task || task.assignedAccountId !== accountId || task.status !== 'generating' ||
+      run?.provider !== 'dola' || run.runId !== runId || run.conversationUrl !== artifact.conversationUrl ||
+      task.lock?.ownerId !== runId || Date.parse(task.lock.expiresAt) <= this.nowMs()) {
+      return { success: false, error: '任务、原对话或执行租约已变化' };
+    }
+    const timestamp = this.now();
+    task.status = 'done';
+    task.executionIntent = 'hold';
+    task.result = null;
+    task.outputs = [];
+    task.artifacts = [...(task.artifacts || []), artifact];
+    task.errorInfo = undefined;
+    task.runtime = { ...run, stage: 'completed', message: 'Dola 官方视频已下载', stageStartedAt: timestamp, lastHeartbeatAt: timestamp };
+    const history = task.runHistory?.find((item) => item.runId === runId);
+    if (history) {
+      history.finishedAt = timestamp;
+      history.finalStage = 'completed';
+      history.outcome = 'done';
+      history.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(history.startedAt));
+    }
+    task.updatedAt = timestamp;
     if (!this.persist(tasks)) return { success: false, error: WRITE_ERROR };
     return { success: true, data: task };
   }
@@ -516,9 +552,10 @@ export class TaskService {
       }
 
       task.status = 'paused';
-      task.result = '程序上次退出时任务仍在运行，可重新执行';
+      const dolaSubmitted = task.runtime?.provider === 'dola' && !!task.runtime.submittedAt;
+      task.result = dolaSubmitted ? 'Dola 提交后程序重启，请核对原对话' : '程序上次退出时任务仍在运行，可重新执行';
       task.errorInfo = {
-        code: 'cancelled',
+        code: dolaSubmitted ? 'submission_uncertain' : 'cancelled',
         message: task.result,
         recoverable: true,
         detectedAt: timestamp,
@@ -545,7 +582,7 @@ export class TaskService {
           activeRun.finishedAt = timestamp;
           activeRun.finalStage = 'paused';
           activeRun.outcome = 'paused';
-          activeRun.errorCode = 'cancelled';
+          activeRun.errorCode = task.errorInfo.code;
           activeRun.durationMs = Math.max(0, new Date(timestamp).getTime() - new Date(activeRun.startedAt).getTime());
         }
       }

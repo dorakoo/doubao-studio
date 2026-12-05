@@ -132,6 +132,7 @@ export interface TaskRunSnapshot {
   stageStartedAt: string;
   lastHeartbeatAt: string;
   submittedAt?: string;
+  provider?: AccountPlatform;
   conversationUrl?: string;
   /** 平台明确受理后的可恢复观察绑定；不包含提示词、素材路径或账号凭据。 */
   acceptanceObservation?: {
@@ -254,6 +255,9 @@ export interface TaskArtifact {
   url: string;
   kind: 'image' | 'video' | 'file';
   source: 'network' | 'page' | 'manual';
+  /** 已由平台页面原生下载，并与本次任务绑定的本机下载记录。 */
+  localDownloadId?: string;
+  durationSeconds?: number;
   runId?: string;
   conversationUrl?: string;
   discoveredAt: string;

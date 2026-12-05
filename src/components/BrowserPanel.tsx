@@ -11,7 +11,8 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { Button, Input, message, Modal, notification, Switch, Tooltip } from 'antd';
 import type { Account, AccountAvailability, AccountAvailabilitySource, Task, TaskUpdateInput } from '../types';
-import { DOLA_HOME } from '../utils/dolaManual';
+import { DOLA_HOME, hasDolaVideoAccess, isDolaManualAccount, validateDolaVideoTask } from '../utils/dolaManual';
+import { createDolaNativeVideoPage, DolaVideoError, runDolaNativeVideo } from '../automation/dolaNativeVideo';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
 import type { AutomationState } from '../store/useTaskStore';
@@ -240,7 +241,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     const sequence = (availabilityProbeSequenceRef.current[accountId] || 0) + 1;
     availabilityProbeSequenceRef.current[accountId] = sequence;
     try {
-      const availability = await probeAccountAvailability(webview, account.platform || 'doubao', source);
+      const availability = await probeAccountAvailability(webview, account.platform || 'doubao', source, undefined, accountId);
       // webview 被刷新/删除时丢弃旧实例的迟到结果。
       if (
         registryRef.current.get(accountId) !== webview ||
@@ -632,7 +633,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   // ---- webview 池动态管理（账号增删同步） ----
-  const isDola = activeAccount?.platform === 'dola';
+  const isDola = getAccountHost(activeAccount) === 'dola.com';
+  const isDolaManual = isDolaManualAccount(activeAccount);
   const accountsKey = accounts.map(a => a.id).join(',');
   useEffect(() => {
     const container = poolRef.current;
@@ -691,7 +693,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   // ---- 创建单个 webview ----
   const createWebview = (account: Account, container: HTMLDivElement) => {
-    if (account.platform === 'dola' || registryRef.current.has(account.id)) return;
+    if (registryRef.current.has(account.id)) return;
+    if (account.platform === 'dola' && !hasDolaVideoAccess(account.id)) return;
 
     const accId = account.id;
     const scope = createWebviewResourceScope();
@@ -727,7 +730,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
 
     const runAvailabilityCheck = async (source: AccountAvailabilitySource): Promise<void> => {
-      const dismissed = await dismissKnownDesktopDownloadPromotion(webview);
+      const dismissed = account.platform === 'dola' ? 'none' : await dismissKnownDesktopDownloadPromotion(webview);
       if (dismissed === 'failed') {
         console.warn(`[BrowserPanel] ${accId} 下载电脑版推广弹窗未能安全关闭`);
       }
@@ -913,7 +916,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (Object.values(useTaskStore.getState().accountBusy).some(Boolean)) return;
       const selectedId = useAccountStore.getState().selectedAccountId;
       const candidate = useAccountStore.getState().accounts.find((account) =>
-        account.platform !== 'dola' && account.id !== selectedId &&
+        (account.platform !== 'dola' || hasDolaVideoAccess(account.id)) && account.id !== selectedId &&
         !registryRef.current.has(account.id) &&
         !backgroundAuditedRef.current.has(account.id) &&
         !useTaskStore.getState().executingTasks[account.id],
@@ -1167,7 +1170,11 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // 调度器取得执行锁后，必须由这里激活对应账号；不能依赖用户先手动点开。
       useAccountStore.getState().selectAccount(accountId);
       runningRef.current.add(accountId);
-      executeAutomation(accountId, taskId, task.prompt, task.mode || "chat", webview, task.videoConfig, task.attachments, task.audioAttachment);
+      if (account.platform === 'dola') {
+        void executeDolaVideo(task, accountId, webview);
+      } else {
+        void executeAutomation(accountId, taskId, task.prompt, task.mode || "chat", webview, task.videoConfig, task.attachments, task.audioAttachment);
+      }
     });
   }, [accountBusy, executingTasks, tasks, webviewEpoch]);
 
@@ -1181,6 +1188,57 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId: task.id } }));
     });
   }, [tasks, webviewEpoch]);
+
+  const executeDolaVideo = async (task: Task, accountId: string, webview: HTMLWebViewElement): Promise<void> => {
+    const store = useTaskStore.getState();
+    const runId = task.runtime?.runId;
+    let intentionStored = false;
+    try {
+      const blocked = validateDolaVideoTask(task);
+      if (blocked) throw new DolaVideoError('platform_not_verified', blocked);
+      if (!runId || !task.videoConfig) throw new DolaVideoError('page_changed', 'Dola 视频任务缺少运行信息');
+      const controller = automationEngine.createController(task.id, accountId);
+      abortControllersRef.current.set(task.id, controller);
+      const pause = (ms: number): Promise<void> => sleepWithAbort(ms, controller.signal);
+      await runDolaNativeVideo({
+        ...createDolaNativeVideoPage(webview, task, pause),
+        pause,
+        signal: controller.signal,
+        recordIntent: async (): Promise<void> => {
+          const written = await store.updateTaskRuntime(task.id, {
+            runtime: { provider: 'dola', stage: 'submitting', submittedAt: new Date().toISOString(), message: '已记录单次提交意图' },
+          });
+          if (!written) throw new DolaVideoError('submission_uncertain', 'Dola 提交意图未能持久化');
+          intentionStored = true;
+        },
+        recordReceipt: async (conversationUrl: string): Promise<void> => {
+          const written = await store.updateTaskRuntime(task.id, {
+            status: 'generating', runtime: { stage: 'generating', conversationUrl, message: '等待 Dola 官方视频' },
+          });
+          if (!written) throw new DolaVideoError('submission_uncertain', 'Dola 原会话未能持久化');
+          store.setAccountAutomationState(accountId, 'generating', '等待 Dola 官方视频');
+        },
+        download: async (duration: number): Promise<void> => {
+          store.setAccountAutomationState(accountId, 'generating', '正在从 Dola 原对话下载', 'extracting_outputs');
+          const saved = await window.electronAPI.tasks.captureDolaVideo(task.id, runId, webview.getWebContentsId(), duration);
+          if (!saved.success || !saved.task) throw new DolaVideoError('submission_uncertain', saved.error || 'Dola 下载尚未完成');
+          await store.completeAutomation(task.id, accountId, '', undefined, saved.task);
+        },
+      }, Number.parseInt(task.videoConfig.duration, 10));
+    } catch (error: unknown) {
+      const reason = error instanceof DolaVideoError ? error : new DolaVideoError('page_changed', 'Dola 页面或执行状态发生变化');
+      const terminal = reason.code === 'generation_failed';
+      await store.pauseAutomation(task.id, accountId, reason.message, {
+        status: 'paused',
+        code: intentionStored && !terminal ? 'submission_uncertain' : reason.code,
+      });
+    } finally {
+      abortControllersRef.current.delete(task.id);
+      runningRef.current.delete(accountId);
+      await automationEngine.release(task.id);
+      void useTaskStore.getState().processQueue();
+    }
+  };
 
   // ---- 自动化执行 ----
   const executeAutomation = async (
@@ -2055,7 +2113,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   return (
     <div className="browser-panel">
-      {!isDola && <div className="browser-toolbar">
+      {!isDolaManual && <div className="browser-toolbar">
         <div className="browser-nav-buttons">
           <button onClick={handleGoBack} title="后退">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -2082,6 +2140,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         <div className="browser-url-bar">
           <span className="browser-url-text">{getAccountHost(activeAccount)}</span>
         </div>
+        {!isDola && <>
         <Tooltip title="粘贴豆包公开分享链接，下载该页面实际公开提供的视频流；不移除平台水印">
           <button
             onClick={() => setPublicShareDialogOpen(true)}
@@ -2139,6 +2198,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             </span>
           </span>
         </Tooltip>
+        </>}
       </div>}
 
       <Modal
@@ -2160,7 +2220,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       </Modal>
 
       <div className="browser-viewport">
-        {isDola && (
+        {isDolaManual && (
           <div className="browser-panel-empty" style={{ position: 'absolute', inset: 0, zIndex: 1 }}>
             <div className="browser-empty-content">
               <p>请在浏览器核对 Dola 登录账号。对话、图片和视频的结果可在任务详情中登记。</p>

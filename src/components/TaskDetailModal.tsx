@@ -37,7 +37,7 @@ import {
 } from '../types';
 import { useTaskStore, describeDependencyBlock, isDependencyBlockedTask } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
-import { getDolaTaskUrl } from '../utils/dolaManual';
+import { getDolaTaskUrl, hasDolaVideoAccess, normalizeDolaConversationUrl } from '../utils/dolaManual';
 import { requiresSubmissionReconciliation } from '../utils/realSendStateMachine';
 
 // ==================== 组件 ====================
@@ -107,11 +107,13 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
 
   const isDola = assignedAccount?.platform === 'dola';
   const mustReconcile = requiresSubmissionReconciliation(task);
+  const dolaConversation = isDola ? normalizeDolaConversationUrl(task.runtime?.conversationUrl) : null;
+  const nativeArtifacts = (task.artifacts || []).filter((artifact) => artifact.localDownloadId && artifact.runId === task.runtime?.runId);
   const dependencyBlocked = isDependencyBlockedTask(task);
-  const canRetry = !isDola && !mustReconcile && !dependencyBlocked &&
+  const canRetry = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && !mustReconcile && !dependencyBlocked &&
     (task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification' || task.status === 'waiting_generation_confirmation');
-  const canStart = !isDola && task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+  const canStart = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && task.status === 'queued' && task.assignedAccountId && !accountBusy[task.assignedAccountId];
   const canAssign = task.status === 'queued' && !task.assignedAccountId;
   const canObserveManualSubmission = !isDola && task.mode === 'video' && !!task.assignedAccountId &&
     !['done', 'cancelled', 'manual_submission_observing'].includes(task.status);
@@ -253,6 +255,9 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
             >
               {task.status === 'waiting_generation_confirmation' ? '人工确认后，只读回读原会话' : '核对平台结果（不重新发送）'}
             </Button>
+          )}
+          {dolaConversation && mustReconcile && (
+            <Button href={dolaConversation} target="_blank" rel="noreferrer">核对 Dola 原对话</Button>
           )}
           {canObserveManualSubmission && (
             <Button
@@ -675,6 +680,17 @@ const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ open, task, onClose, 
             >
               {(task as any).audioAttachment.split(/[/\\]/).pop()}
             </div>
+          </div>
+        )}
+
+        {nativeArtifacts.length > 0 && (
+          <div>
+            <Divider orientation="left" plain>官方下载</Divider>
+            <List size="small" dataSource={nativeArtifacts} renderItem={(artifact) => (
+              <List.Item>
+                已保存视频 · {artifact.durationSeconds?.toFixed(2)} 秒 · 请在下载列表查看
+              </List.Item>
+            )} />
           </div>
         )}
 

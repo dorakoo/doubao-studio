@@ -382,6 +382,9 @@ function normalizeArtifacts(raw: unknown, taskMode: GenerationMode, now: string)
       source: oneOf(item.source, VALID_ARTIFACT_SOURCES, 'network') as TaskArtifact['source'],
       runId: asNonEmptyString(item.runId) ?? undefined,
       conversationUrl: asNonEmptyString(item.conversationUrl) ?? undefined,
+      localDownloadId: asNonEmptyString(item.localDownloadId) ?? undefined,
+      durationSeconds: typeof item.durationSeconds === 'number' && item.durationSeconds > 0 && Number.isFinite(item.durationSeconds)
+        ? item.durationSeconds : undefined,
       discoveredAt: asISODate(item.discoveredAt, now),
     };
 
@@ -483,6 +486,7 @@ function normalizeRuntime(raw: unknown, taskMode: GenerationMode, now: string): 
     stageStartedAt: asISODate(r.stageStartedAt, now),
     lastHeartbeatAt: asISODate(r.lastHeartbeatAt, now),
     submittedAt: (() => { const v = r.submittedAt; return isValidISODate(v) ? v : undefined; })(),
+    provider: optionalOneOf(r.provider, VALID_ACCOUNT_PLATFORMS),
     conversationUrl: asNonEmptyString(r.conversationUrl) ?? undefined,
     acceptanceObservation: normalizeAcceptanceObservation(r.acceptanceObservation),
     controlReadiness: isObject(r.controlReadiness) ? {

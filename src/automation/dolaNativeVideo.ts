@@ -1,0 +1,242 @@
+import type { InputEvent, WebviewTag } from 'electron';
+import type { Task } from '../types';
+import { DOLA_HOME, normalizeDolaConversationUrl } from '../utils/dolaManual';
+
+type Point = { x: number; y: number };
+type Operation = 'openVideo' | 'openModel' | 'selectModel' | 'openOptions' | 'selectRatio' |
+  'durationPoint' | 'focusPrompt' | 'preflight' | 'observe';
+type PageData = {
+  ok: boolean;
+  point?: Point;
+  remaining?: number;
+  cost?: number;
+  receipt?: boolean;
+  failure?: boolean;
+  duration?: number;
+};
+type VideoConfig = NonNullable<Task['videoConfig']>;
+
+export class DolaVideoError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+/** 仅使用页面可见控件以及当前任务对话中的消息卡片。 */
+function readDolaPage(operation: Operation, prompt: string, config: VideoConfig): PageData {
+  const denied = { ok: false };
+  if (location.origin !== 'https://www.dola.com') return denied;
+  const text = (element: Element): string => (element.textContent || '').replace(/\s+/g, ' ').trim();
+  const visible = (element: Element): boolean => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility === 'visible';
+  };
+  const select = (scope: ParentNode, selector: string, predicate: (el: Element) => boolean): HTMLElement | undefined => {
+    const matching = [...scope.querySelectorAll<HTMLElement>(selector)].filter(
+      (el) => visible(el) && !el.matches(':disabled,[aria-disabled="true"]') && predicate(el),
+    );
+    return matching.length === 1 ? matching[0] : undefined;
+  };
+  const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alert"]')].filter(visible);
+  if (dialogs.length || [...document.querySelectorAll('button')].some((el) => visible(el) && /^(登录|Log in|Sign in)$/i.test(text(el)))) return denied;
+  const root = document.querySelector('#input-engine-container');
+  if (!root || !visible(root)) return denied;
+
+  const observe = (): PageData => {
+    const messages = [...document.querySelectorAll('[data-testid="message-block-container"]')];
+    const submitted = messages.filter((item) => {
+      const sent = item.querySelector('[data-testid="send_message"] [data-testid="message_text_content"]');
+      return !!sent && text(sent).includes(prompt.replace(/\s+/g, ' ').trim()) && text(sent).endsWith(config.duration);
+    });
+    if (submitted.length !== 1) return denied;
+    const answers = messages.slice(messages.indexOf(submitted[0]) + 1)
+      .flatMap((item) => [...item.querySelectorAll('[data-testid="receive_message"]')]);
+    const receipt = answers.some((item) => /Seedance 2\.0 Fast/.test(text(item)) && /每日免费额度/.test(text(item)));
+    const failure = answers.some((item) => /生成失败|无法生成|版权限制|额度不足|用完|次数已达/.test(text(item)));
+    const successes = answers.filter((item) => /^(?:你的视频生成好了[。！]?)$/.test(
+      text(item.querySelector('[data-testid="message_text_content"]') || item),
+    ));
+    const video = successes.length === 1 ? successes[0].querySelector('video') : null;
+    const duration = video && Number.isFinite(video.duration) && video.readyState >= 1 ? video.duration : undefined;
+    return { ok: true, receipt, failure, duration };
+  };
+  if (operation === 'observe') return observe();
+
+  if (!/^\/chat\/?$/.test(location.pathname)) return denied;
+  const editor = select(root, '[contenteditable="true"]', () => true);
+  const model = (): HTMLElement | undefined => select(root, 'button', (el) => /^模型\s*Dreamina Seedance/.test(text(el)));
+  const options = (): HTMLElement | undefined => select(root, 'button', (el) => /^(?:自动|\d+:\d+)\s*·\s*\d+s$/.test(text(el)));
+  const menu = select(document, '[role="menu"]', () => true);
+  const point = (el: HTMLElement | undefined): Point | undefined => {
+    if (!el) return undefined;
+    const r = el.getBoundingClientRect();
+    const x = Math.floor(r.left + r.width / 2);
+    const y = Math.floor(r.top + r.height / 2);
+    const hit = document.elementFromPoint(x, y);
+    return hit && el.contains(hit) ? { x, y } : undefined;
+  };
+  const click = (el: HTMLElement | undefined): PageData => {
+    if (!el || !point(el)) return denied;
+    el.click();
+    return { ok: true };
+  };
+
+  const preflight = (): PageData => {
+    const selectedModel = model();
+    const selectedOptions = options();
+    if (!editor || text(editor) !== prompt.replace(/\s+/g, ' ').trim() || !selectedModel || !selectedOptions ||
+      !/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(selectedModel)) ||
+      text(selectedOptions) !== config.aspectRatio + ' · ' + config.duration) return denied;
+    const send = select(root, 'button', (el) => /^(发送|Send)$/i.test(el.getAttribute('aria-label') || el.getAttribute('title') || text(el)));
+    const targets = [...root.querySelectorAll('[role="status"],[aria-live="polite"]')].filter(visible);
+    const quote = targets.map((el) => text(el).match(/^今日剩余免费视频生成次数[：:\s]*(\d+)\s*次[；;，,。\s]+本次(?:生成)?(?:将|预计)?消耗\s*(\d+)\s*次[。]?$/)).filter(Boolean);
+    return {
+      ok: !!send,
+      point: point(send),
+      remaining: quote.length === 1 ? Number(quote[0]?.[1]) : undefined,
+      cost: quote.length === 1 ? Number(quote[0]?.[2]) : undefined,
+    };
+  };
+  switch (operation) {
+    case 'openVideo':
+      return model() ? { ok: true } : click(select(root, 'button', (el) => text(el) === '视频生成'));
+    case 'openModel':
+      if (/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(model() || root))) return { ok: true };
+      return click(model());
+    case 'selectModel':
+      if (/^模型\s*Dreamina Seedance 2\.0 Fast$/.test(text(model() || root))) return { ok: true };
+      return menu ? click(select(menu, '[role="menuitem"]', (el) => /^Dreamina Seedance 2\.0 Fast(?:\s|快速|$)/.test(text(el)))) : denied;
+    case 'openOptions':
+      return click(options());
+    case 'selectRatio':
+      return menu ? click(select(menu, 'button', (el) => text(el) === config.aspectRatio)) : denied;
+    case 'durationPoint': {
+      const optionsMenu = menu || select(document, '[role="menu"]', () => true);
+      return { ok: true, point: optionsMenu ? point(select(optionsMenu, '[role="slider"]', () => true)) : undefined };
+    }
+    case 'focusPrompt':
+      if (!editor) return denied;
+      editor.focus();
+      return { ok: document.activeElement === editor };
+    case 'preflight':
+      return preflight();
+  }
+}
+
+export interface NativeVideoActions {
+  prepare: () => Promise<void>;
+  preflight: () => Promise<PageData>;
+  recordIntent: () => Promise<void>;
+  submit: (point: Point) => Promise<void>;
+  observe: () => Promise<PageData>;
+  recordReceipt: (conversation: string) => Promise<void>;
+  getUrl: () => string;
+  download: (duration: number) => Promise<void>;
+  pause: (ms: number) => Promise<void>;
+  signal: AbortSignal;
+  now?: () => number;
+}
+
+/** 从第一次记录提交意图起，错误和超时只能回读，不能重新提交。 */
+export async function runDolaNativeVideo(actions: NativeVideoActions, expectedSeconds: number): Promise<void> {
+  actions.signal.throwIfAborted();
+  await actions.prepare();
+  const preflight = await actions.preflight();
+  if (!preflight.ok || !preflight.point) throw new DolaVideoError('page_changed', 'Dola 生成前控件回读未通过');
+  if (!Number.isSafeInteger(preflight.remaining) || !Number.isSafeInteger(preflight.cost) || !preflight.cost || preflight.cost < 0) {
+    throw new DolaVideoError('dola_quota_unconfirmed', 'Dola 页面未提供可核对的免费剩余次数和本次消耗');
+  }
+  if ((preflight.remaining ?? 0) < preflight.cost) throw new DolaVideoError('quota_exhausted', 'Dola 免费额度不足');
+
+  await actions.recordIntent();
+  actions.signal.throwIfAborted();
+  const confirmed = await actions.preflight();
+  if (!confirmed.ok || !confirmed.point || confirmed.remaining !== preflight.remaining || confirmed.cost !== preflight.cost) {
+    throw new DolaVideoError('submission_uncertain', 'Dola 持久化提交意图后页面发生变化');
+  }
+  actions.signal.throwIfAborted();
+  await actions.submit(confirmed.point);
+  await observeDolaResult(actions, expectedSeconds);
+}
+
+async function observeDolaResult(actions: NativeVideoActions, expectedSeconds: number): Promise<void> {
+  const now = actions.now || Date.now;
+  const start = now();
+  let conversation: string | null = null;
+  let bound = false;
+  while (now() - start < (bound ? 8 * 60_000 : 75_000)) {
+    actions.signal.throwIfAborted();
+    const current = normalizeDolaConversationUrl(actions.getUrl());
+    if (conversation && current !== conversation) throw new DolaVideoError('submission_uncertain', 'Dola 已离开本次绑定的对话');
+    conversation ||= current;
+    const observed = conversation ? await actions.observe() : null;
+    if (conversation && observed && (observed.receipt || observed.duration) && !bound) {
+      await actions.recordReceipt(conversation);
+      bound = true;
+    }
+    if (observed?.failure) throw new DolaVideoError('generation_failed', 'Dola 回读到明确的生成失败');
+    if (bound && observed?.duration !== undefined && Math.abs(observed.duration - expectedSeconds) <= 0.5) {
+      actions.signal.throwIfAborted();
+      await actions.download(observed.duration);
+      return;
+    }
+    if (bound && observed?.duration !== undefined) throw new DolaVideoError('preview_mismatch', 'Dola 成片时长与任务不一致，需要核对');
+    await actions.pause(1500);
+  }
+  throw new DolaVideoError('submission_uncertain', 'Dola 生成结果待在原对话核对');
+}
+
+export function createDolaNativeVideoPage(
+  webview: HTMLWebViewElement, task: Task, pause: (ms: number) => Promise<void>,
+): Pick<NativeVideoActions, 'prepare' | 'preflight' | 'submit' | 'observe' | 'getUrl'> {
+  const config = task.videoConfig;
+  if (!config) throw new DolaVideoError('page_changed', 'Dola 视频参数缺失');
+  const read = async (operation: Operation): Promise<PageData> => {
+    const expression = '(' + readDolaPage.toString() + ')(' +
+      [operation, task.prompt, config].map((item) => JSON.stringify(item)).join(',') + ')';
+    return webview.executeJavaScript(expression) as Promise<PageData>;
+  };
+  const waitFor = async (operation: Operation): Promise<PageData> => {
+    for (let count = 0; count < 12; count++) {
+      const result = await read(operation).catch(() => ({ ok: false }));
+      if (result.ok) return result;
+      await pause(700);
+    }
+    throw new DolaVideoError('page_changed', 'Dola 网页控件不可用');
+  };
+  const native = webview as unknown as Pick<WebviewTag, 'sendInputEvent'>;
+  const click = async ({ x, y }: Point): Promise<void> => {
+    await native.sendInputEvent({ type: 'mouseMove', x, y });
+    await native.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await native.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  };
+  const key = async (keyCode: string, modifiers?: InputEvent['modifiers']): Promise<void> => {
+    await native.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    await native.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  };
+  return {
+    prepare: async (): Promise<void> => {
+      await webview.loadURL(DOLA_HOME);
+      await waitFor('openVideo');
+      await waitFor('openModel');
+      await waitFor('selectModel');
+      await waitFor('openOptions');
+      await waitFor('selectRatio');
+      let duration = await read('durationPoint');
+      if (!duration.point) {
+        await waitFor('openOptions');
+        duration = await read('durationPoint');
+      }
+      if (!duration.point) throw new DolaVideoError('page_changed', 'Dola 无法定位原生时长滑块');
+      await click(duration.point);
+      await key('Home');
+      for (let second = 4; second < Number.parseInt(config.duration, 10); second++) await key('Right');
+      await key('Escape');
+      await waitFor('focusPrompt');
+      await key('A', ['control']);
+      await webview.insertText(task.prompt);
+    },
+    preflight: () => read('preflight'),
+    submit: click,
+    observe: () => read('observe'),
+    getUrl: () => webview.getURL(),
+  };
+}

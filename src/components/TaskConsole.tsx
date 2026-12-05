@@ -31,6 +31,7 @@ import {
   StopOutlined,
   FileExcelOutlined,
 } from '@ant-design/icons';
+import { hasDolaVideoAccess } from '../utils/dolaManual';
 import { useTaskStore, isDependencyBlockedTask, describeDependencyBlock } from '../store/useTaskStore';
 import { useAccountStore } from '../store/useAccountStore';
 import { useProjectStore } from '../store/useProjectStore';
@@ -487,7 +488,7 @@ const TaskConsole: React.FC = () => {
     const task = tasks.find((t) => t.id === taskId);
     const mustReconcile = requiresSubmissionReconciliation(task);
     const isDola = accounts.some((account) => account.id === task?.assignedAccountId && account.platform === 'dola');
-    const canRetry = task && !isDola && !mustReconcile && !isDependencyBlockedTask(task) && (
+    const canRetry = task && (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && !mustReconcile && !isDependencyBlockedTask(task) && (
       task.status === 'fail' || task.status === 'done' || task.status === 'paused' ||
       task.status === 'cancelled' || task.status === 'waiting_verification'
     );
@@ -507,7 +508,7 @@ const TaskConsole: React.FC = () => {
         label: task?.status === 'waiting_generation_confirmation' ? '人工确认后，只读回读原会话' : '核对平台结果（不重新发送）',
         icon: <SyncOutlined />,
         onClick: () => window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId } })),
-      }] : [{
+      }] : mustReconcile ? [] : [{
         key: 'edit-rerun',
         label: '编辑提示词并重跑',
         icon: <EditOutlined />,
@@ -606,7 +607,7 @@ const TaskConsole: React.FC = () => {
       'manual_submission_observing'].includes(task.status);
     const isQueued = task.status === 'queued';
     const isDola = accounts.some((account) => account.id === task.assignedAccountId && account.platform === 'dola');
-    const canStart = !isDola && isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
+    const canStart = (!isDola || hasDolaVideoAccess(task.assignedAccountId)) && isQueued && task.assignedAccountId && !accountBusy[task.assignedAccountId];
     const taskMode = task.mode || 'chat';
 
     return (

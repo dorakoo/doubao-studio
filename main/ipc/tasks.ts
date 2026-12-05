@@ -4,7 +4,10 @@
  * 负责：任务队列管理、状态流转、批量操作、生成模式
  */
 
-import { ipcMain, dialog, session } from 'electron';
+import { ipcMain, dialog, session, webContents } from 'electron';
+import type { WebContents } from 'electron';
+import { hasDolaVideoAccess } from '../utils/dolaVideoAccess';
+import { captureNativeDolaVideo } from '../utils/nativeDolaDownload';
 import { stat } from 'node:fs/promises';
 import { extname, isAbsolute } from 'node:path';
 import { readJSON, writeJSON } from '../utils/store';
@@ -113,7 +116,9 @@ export function assignTaskForLocalControl(
   if (!account) {
     return { success: false, code: 'ACCOUNT_NOT_FOUND' };
   }
-  if (account.platform === 'dola') return { success: false, code: 'PLATFORM_NOT_VERIFIED' };
+  if (account.platform === 'dola' && (typeof account.id !== 'string' || !hasDolaVideoAccess(account.id))) {
+    return { success: false, code: 'PLATFORM_NOT_VERIFIED' };
+  }
   if (!locateTaskForLocalControl(locator)) return { success: false, code: 'TASK_SCOPE_MISMATCH' };
   const result = taskService.assign({ taskId: locator.taskId, accountId: locator.accountId });
   if (!result.success) {
@@ -239,6 +244,16 @@ export interface LocalControlArtifactDownloadResult {
   bytes?: number;
 }
 
+async function findSavedArtifact(task: Task, downloadId: string): Promise<LocalControlArtifactDownloadResult> {
+  const job = loadDownloadJobs().find((item) => item.id === downloadId &&
+    item.taskId === task.id && item.accountId === task.assignedAccountId && item.status === 'done');
+  if (!job?.filePath || !job.bytes) return { success: false, code: 'ARTIFACT_FILE_MISSING' };
+  const info = await stat(job.filePath).catch(() => null);
+  return info?.isFile() && info.size === job.bytes
+    ? { success: true, code: 'ARTIFACT_ALREADY_SAVED', jobId: job.id, bytes: job.bytes }
+    : { success: false, code: 'ARTIFACT_FILE_MISSING' };
+}
+
 function parseDownloadUrl(value: string): URL | null {
   try {
     const parsed = new URL(value);
@@ -287,6 +302,7 @@ export async function downloadArtifactForLocalControl(
     return { success: false, code: 'ARTIFACT_NOT_DOWNLOADABLE' };
   }
 
+  if (artifact.localDownloadId) return findSavedArtifact(task, artifact.localDownloadId);
   const parsedUrl = parseDownloadUrl(artifact.url);
   if (!parsedUrl) return { success: false, code: 'ARTIFACT_NOT_DOWNLOADABLE' };
 
@@ -365,9 +381,79 @@ export async function downloadArtifactForLocalControl(
 
 // ==================== IPC 处理器注册 ====================
 
+interface DolaCaptureRequest { taskId: string; runId: string; guestId: number; durationSeconds: number }
+
+const nativeDolaDownloads = new Set<string>();
+
+function matchesDolaDuration(seconds: number, expected: string | undefined): boolean {
+  return Number.isFinite(seconds) && !!expected && /^(?:[4-9]|10)s$/.test(expected) &&
+    Math.abs(seconds - Number.parseInt(expected, 10)) <= 0.5;
+}
+
+async function saveDolaVideo(sender: WebContents, params: DolaCaptureRequest): Promise<{
+  success: boolean; task?: Task; error?: string;
+}> {
+  const result = taskService.getTasks();
+  const task = result.success ? result.data.find((item) => item.id === params.taskId) : undefined;
+  const run = task?.runtime;
+  if (!task || !run || run.runId !== params.runId || run.provider !== 'dola' ||
+    task.status !== 'generating' || task.lock?.ownerId !== run.runId ||
+    Date.parse(task.lock.expiresAt) <= Date.now() || !hasDolaVideoAccess(task.assignedAccountId) ||
+    !matchesDolaDuration(params.durationSeconds, task.videoConfig?.duration)) {
+    return { success: false, error: 'Dola 下载任务、时长或租约无效' };
+  }
+  const account = readJSON<Account[]>('accounts.json', []).find((item) => item.id === task.assignedAccountId);
+  const guest = Number.isSafeInteger(params.guestId) ? webContents.fromId(params.guestId) : undefined;
+  const conversation = run.conversationUrl;
+  if (!account || account.platform !== 'dola' || !guest || guest.hostWebContents?.id !== sender.id ||
+    guest.session !== session.fromPartition('persist:dola_' + account.partition) ||
+    !conversation || !/^https:\/\/www\.dola\.com\/chat\/[0-9]{8,30}$/.test(conversation) ||
+    guest.getURL().split(/[?#]/)[0].replace(/\/$/, '') !== conversation) {
+    return { success: false, error: 'Dola 下载账号或会话未通过校验' };
+  }
+  if (nativeDolaDownloads.has(run.runId)) return { success: false, error: '正在下载这个 Dola 产物' };
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const { app } = require('electron') as typeof import('electron');
+  const saveDir = resolveLocalControlSaveDir(fs, path, app);
+  if (!saveDir) return { success: false, error: '无法创建下载目录' };
+  const id = uuidv4();
+  const filePath = path.join(saveDir, 'dola-' + id + '.mp4');
+  const createdAt = new Date().toISOString();
+  const job: DownloadJob = {
+    id, taskId: task.id, accountId: account.id, mode: 'video', url: conversation, status: 'downloading', attempts: 1,
+    saveDir, filePath, createdAt, updatedAt: createdAt,
+  };
+  const writeJob = (patch: Partial<DownloadJob>): boolean => saveDownloadJobs([
+    ...loadDownloadJobs().filter((item) => item.id !== job.id),
+    { ...job, ...patch, updatedAt: new Date().toISOString() },
+  ]);
+  if (!writeJob({})) return { success: false, error: 'Dola 下载意图无法持久化' };
+  nativeDolaDownloads.add(run.runId);
+  try {
+    const bytes = await captureNativeDolaVideo(guest, filePath, id);
+    const now = new Date().toISOString();
+    if (!writeJob({ status: 'done', bytes })) {
+      return { success: false, error: '已保存文件，但下载台账写入失败' };
+    }
+    const saved = taskService.completeDolaVideo(task.id, account.id, run.runId, {
+      id, url: conversation, kind: 'video', source: 'page', localDownloadId: id, durationSeconds: params.durationSeconds,
+      runId: run.runId, conversationUrl: conversation, discoveredAt: now,
+      validation: { state: 'valid', checkedAt: now, contentType: 'video/mp4', contentLength: bytes },
+    });
+    return saved.success ? { success: true, task: saved.data } : saved;
+  } catch {
+    const error = 'Dola 官方下载中断，待在原对话核对';
+    writeJob({ status: 'failed', error });
+    return { success: false, error };
+  } finally {
+    nativeDolaDownloads.delete(run.runId);
+  }
+}
+
 const TASK_IPC_CHANNELS = [
   'tasks:list', 'tasks:add', 'tasks:assign', 'tasks:updateStatus', 'tasks:update',
-  'tasks:delete', 'tasks:retry', 'tasks:batchPause', 'tasks:updateRuntime', 'tasks:setQualityVerdict', 'tasks:recordDolaResult',
+  'tasks:delete', 'tasks:retry', 'tasks:batchPause', 'tasks:updateRuntime', 'tasks:setQualityVerdict', 'tasks:recordDolaResult', 'tasks:captureDolaVideo',
   'tasks:acquireLock', 'tasks:renewLock', 'tasks:importCsv', 'tasks:releaseLock',
   'tasks:getCompletedOutputs', 'tasks:selectImages', 'tasks:selectAudio',
   'tasks:readFileAsBase64', 'tasks:downloadOutputs', 'tasks:downloadPublicShareMedia', 'tasks:listDownloads',
@@ -471,6 +557,10 @@ export function registerTaskIPC(): () => void {
     async (_event, params: TaskAssignParams): Promise<{ success: boolean; task?: Task; error?: string }> => {
       return taskService.assign(params);
     }
+  );
+
+  ipcMain.handle('tasks:captureDolaVideo', async (event, params: DolaCaptureRequest) =>
+    saveDolaVideo(event.sender, params),
   );
 
   ipcMain.handle('tasks:recordDolaResult', async (_event, params: TaskRecordDolaResultParams): Promise<{

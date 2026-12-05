@@ -5,11 +5,13 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { getDolaVideoAccountIds } from './utils/dolaVideoAccess';
 import type { ElectronAPI, Account, AccountAvailability, AccountPlatform, Task, GenerationMode, TaskExecutionIntent, TaskRecordDolaResultParams } from '@doubao-studio/contracts';
 
 // ==================== 暴露 API ====================
 
 const electronAPI = {
+  dolaVideoAccountIds: getDolaVideoAccountIds(),
   control: {
     onCommand: (handler: (command: {
       commandId: string;
@@ -67,6 +69,9 @@ const electronAPI = {
       ipcRenderer.invoke('tasks:add', { prompts, mode, videoConfig, attachments, audioAttachment, projectId }),
     assign: (taskId: string, accountId: string): Promise<{ success: boolean; task?: Task; error?: string }> =>
       ipcRenderer.invoke('tasks:assign', { taskId, accountId }),
+    captureDolaVideo: (taskId: string, runId: string, guestId: number, durationSeconds: number): Promise<{
+      success: boolean; task?: Task; error?: string;
+    }> => ipcRenderer.invoke('tasks:captureDolaVideo', { taskId, runId, guestId, durationSeconds }),
     recordDolaResult: (params: TaskRecordDolaResultParams): Promise<{
       success: boolean; task?: Task; error?: string;
     }> => ipcRenderer.invoke('tasks:recordDolaResult', params),

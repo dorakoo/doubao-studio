@@ -87,7 +87,21 @@ const App: React.FC = () => {
   useEffect(() => {
     const unsubscribe = window.electronAPI.control.onCommand(async (command) => {
       const response = await handleControlCommand(command, {
-        readTasks: () => window.electronAPI.tasks.list(),
+        readTasks: async () => {
+          const persisted = await window.electronAPI.tasks.list();
+          const requested = persisted.find((task) => task.id === command.taskId);
+          if (requested) {
+            // 本机指派由 Main 落盘。执行前把该任务的最新指派投影到调度器。
+            useTaskStore.setState((state) => {
+              if (Object.values(state.executingTasks).includes(requested.id)) return state;
+              const tasks = state.tasks.some((task) => task.id === requested.id)
+                ? state.tasks.map((task) => task.id === requested.id ? requested : task)
+                : [...state.tasks, requested];
+              return { tasks };
+            });
+          }
+          return persisted;
+        },
         start: (taskId) => useTaskStore.getState().startAutomation(taskId),
         retry: (taskId) => useTaskStore.getState().retryTask(taskId),
         getLastError: () => useTaskStore.getState().error,
