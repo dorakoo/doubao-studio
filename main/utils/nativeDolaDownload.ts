@@ -30,7 +30,12 @@ async function validMP4(file: string): Promise<boolean> {
 }
 
 /** 仅接收本次 guest 点击官方下载控件后发起的第一个下载。 */
-export async function captureNativeDolaVideo(guest: WebContents, file: string, jobId: string): Promise<number> {
+export async function captureNativeDolaVideo(
+  guest: WebContents,
+  file: string,
+  jobId: string,
+  persistVerifiedBytes: (bytes: number) => boolean,
+): Promise<number> {
   const expectedUrl = guest.getURL();
   const temporary = file + '.' + jobId + '.part';
   const getPoint = (kind: 'video' | 'download'): Promise<NativeDownloadPoint | null> =>
@@ -70,6 +75,7 @@ export async function captureNativeDolaVideo(guest: WebContents, file: string, j
     if ((await stat(temporary)).size !== bytes || !await validMP4(temporary)) {
       throw new Error('Dola 下载文件不是完整的 MP4');
     }
+    if (!persistVerifiedBytes(bytes)) throw new Error('Dola 下载凭据未能落盘');
     await rename(temporary, file);
     return bytes;
   } finally {

@@ -4,7 +4,7 @@
  * 负责：任务队列管理、状态流转、批量操作、生成模式
  */
 
-import { ipcMain, dialog, session, webContents } from 'electron';
+import { app, ipcMain, dialog, session, webContents } from 'electron';
 import type { WebContents } from 'electron';
 import { hasDolaVideoAccess } from '../utils/dolaVideoAccess';
 import { captureNativeDolaVideo } from '../utils/nativeDolaDownload';
@@ -17,7 +17,7 @@ import { resolvePublicShareMedia } from '../utils/publicShareMedia';
 import { v4 as uuidv4 } from 'uuid';
 import { getDefaultProjectId } from './projects';
 import { replaceIpcHandlers } from './lifecycle';
-import { recoverInterruptedDownloads, removeExactDownloadPart } from '../utils/downloadRecovery';
+import { hasSavedDolaDownload, recoverInterruptedDownloads, removeExactDownloadPart } from '../utils/downloadRecovery';
 import { TaskEventStream } from '../core/TaskEventStream';
 import { TaskRepository } from '../core/TaskRepository';
 import { TaskService } from '../core/TaskService';
@@ -213,13 +213,13 @@ function loadDownloadJobs(): DownloadJob[] {
     console.warn('[Downloads] 数据归一化告警:', result.warnings);
   }
   const jobs = result.data;
-  // 下载中断恢复：将上次进程遗留的 'downloading' 状态标记为 'failed'
+  // 启动时优先复核已提升到最终路径的 Dola 文件，其余中断记录按原流程处理。
   if (!downloadRecoveryApplied) {
     downloadRecoveryApplied = true;
     const fs = require('fs') as typeof import('fs');
     const path = require('path') as typeof import('path');
     const recovery = recoverInterruptedDownloads(fs, path, jobs, new Date().toISOString());
-    if (recovery.recovered > 0) writeJSON(DOWNLOAD_STORE_FILE, jobs);
+    if (recovery.recovered > 0 && !writeJSON(DOWNLOAD_STORE_FILE, jobs)) return normalizeDownloadJobs(raw).data;
   }
   return jobs;
 }
@@ -390,6 +390,39 @@ function matchesDolaDuration(seconds: number, expected: string | undefined): boo
     Math.abs(seconds - Number.parseInt(expected, 10)) <= 0.5;
 }
 
+function completeSavedDolaVideo(
+  task: Task, job: DownloadJob, origin: 'active' | 'startup',
+): { success: boolean; task?: Task; error?: string } {
+  const receipt = job.dolaVideo;
+  if (job.status !== 'done' || !receipt || !job.accountId || !job.bytes || job.taskId !== task.id ||
+    !matchesDolaDuration(receipt.durationSeconds, task.videoConfig?.duration) ||
+    !/^https:\/\/www\.dola\.com\/chat\/[0-9]{8,30}$/.test(job.url)) {
+    return { success: false, error: 'Dola 下载凭据与任务不符' };
+  }
+  const saved = taskService.completeDolaVideo(task.id, job.accountId, receipt.runId, {
+    id: job.id, url: job.url, kind: 'video', source: 'page', localDownloadId: job.id,
+    durationSeconds: receipt.durationSeconds, runId: receipt.runId, conversationUrl: job.url, discoveredAt: job.updatedAt,
+    validation: { state: 'valid', checkedAt: job.updatedAt, contentType: 'video/mp4', contentLength: job.bytes },
+  }, origin);
+  return saved.success ? { success: true, task: saved.data } : saved;
+}
+
+/** 只从真实落盘的收据补齐本地任务。恢复不打开网页或再次提交。 */
+function restoreSavedDolaVideos(jobs: DownloadJob[]): void {
+  const saved = jobs.filter((job) => job.status === 'done' && job.dolaVideo);
+  if (!saved.length) return;
+  const result = taskService.getTasks();
+  if (!result.success) return;
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  for (const task of result.data) {
+    if (task.status !== 'paused' || task.runtime?.provider !== 'dola' || task.errorInfo?.code !== 'submission_uncertain') continue;
+    const matches = saved.filter((job) => job.taskId === task.id && job.accountId === task.assignedAccountId &&
+      job.dolaVideo?.runId === task.runtime?.runId && job.url === task.runtime?.conversationUrl);
+    if (matches.length === 1 && hasSavedDolaDownload(fs, path, matches[0])) completeSavedDolaVideo(task, matches[0], 'startup');
+  }
+}
+
 async function saveDolaVideo(sender: WebContents, params: DolaCaptureRequest): Promise<{
   success: boolean; task?: Task; error?: string;
 }> {
@@ -423,29 +456,28 @@ async function saveDolaVideo(sender: WebContents, params: DolaCaptureRequest): P
   const job: DownloadJob = {
     id, taskId: task.id, accountId: account.id, mode: 'video', url: conversation, status: 'downloading', attempts: 1,
     saveDir, filePath, createdAt, updatedAt: createdAt,
+    dolaVideo: { runId: run.runId, durationSeconds: params.durationSeconds },
   };
-  const writeJob = (patch: Partial<DownloadJob>): boolean => saveDownloadJobs([
-    ...loadDownloadJobs().filter((item) => item.id !== job.id),
-    { ...job, ...patch, updatedAt: new Date().toISOString() },
-  ]);
+  const writeJob = (patch: Partial<DownloadJob>): DownloadJob | null => {
+    const updated = { ...job, ...patch, updatedAt: new Date().toISOString() };
+    return saveDownloadJobs([...loadDownloadJobs().filter((item) => item.id !== job.id), updated]) ? updated : null;
+  };
   if (!writeJob({})) return { success: false, error: 'Dola 下载意图无法持久化' };
   nativeDolaDownloads.add(run.runId);
   try {
-    const bytes = await captureNativeDolaVideo(guest, filePath, id);
-    const now = new Date().toISOString();
-    if (!writeJob({ status: 'done', bytes })) {
+    let bytes: number;
+    try {
+      bytes = await captureNativeDolaVideo(guest, filePath, id, (size) => Boolean(writeJob({ bytes: size })));
+    } catch {
+      const error = 'Dola 官方下载中断，待在原对话核对';
+      writeJob({ status: 'failed', error });
+      return { success: false, error };
+    }
+    const saved = writeJob({ status: 'done', bytes });
+    if (!saved) {
       return { success: false, error: '已保存文件，但下载台账写入失败' };
     }
-    const saved = taskService.completeDolaVideo(task.id, account.id, run.runId, {
-      id, url: conversation, kind: 'video', source: 'page', localDownloadId: id, durationSeconds: params.durationSeconds,
-      runId: run.runId, conversationUrl: conversation, discoveredAt: now,
-      validation: { state: 'valid', checkedAt: now, contentType: 'video/mp4', contentLength: bytes },
-    });
-    return saved.success ? { success: true, task: saved.data } : saved;
-  } catch {
-    const error = 'Dola 官方下载中断，待在原对话核对';
-    writeJob({ status: 'failed', error });
-    return { success: false, error };
+    return completeSavedDolaVideo(task, saved, 'active');
   } finally {
     nativeDolaDownloads.delete(run.runId);
   }
@@ -469,7 +501,7 @@ export function registerTaskIPC(): () => void {
     throw new Error('任务恢复失败，请检查数据目录和磁盘状态');
   }
   // 在任何新下载开始前，仅恢复上次进程遗留的下载状态。
-  loadDownloadJobs();
+  restoreSavedDolaVideos(loadDownloadJobs());
   writeJSON('schema.json', { version: 6, appVersion: '2.0.0', updatedAt: new Date().toISOString() });
   // ---- 获取所有任务 ----
   ipcMain.handle('tasks:list', async (): Promise<Task[]> => {
@@ -1039,7 +1071,7 @@ export function registerTaskIPC(): () => void {
 
   // ---- 保存/获取设置 ----
   const settingsPath = require('path').join(
-    require('electron').app.getPath('userData'),
+    app.getPath('userData'),
     'settings.json'
   );
 

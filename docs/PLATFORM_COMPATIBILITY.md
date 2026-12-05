@@ -18,9 +18,12 @@
 
 - 个人 Dola 条款限制商业使用、自动化访问、产品集成和未获准的结果提取。目前没有查到可用于工作室自动队列的消费版正式 API 或集成许可。现有网页手动流程通过本地选文件和文本粘贴完成。
 - 官方 Dola Work 提供 Lark 用户侧的任务、定时任务以及由 Dola Work 调用外部工具的连接器。公开帮助没有给出由工作室提交 Dola 消费版视频、查余额及查询生成结果的接口。
+- Dola 下载页展示了 20 秒视频的示例提示词。页面没有提供单次生成时长、对应的免费套餐权益或外部调用方法。Lark Open Platform 的 Agent SDK 和 CLI 面向 Lark 会话和办公对象，当前公开能力清单未发现 Dola 视频生成或免费额度接口。
 - BytePlus ModelArk 有正式的项目密钥、视频创建和任务查询接口。官方 Dreamina Seedance 2.5 指南确认单次最长 30 秒。ModelArk 使用独立的 API 账户及计费，适合独立评估为另一个生成平台。Dola 消费账号的免费额度无法通过 ModelArk 验收。
 
 [Dola 服务条款](https://www.dola.com/legal/terms/en) · [Lark 的 Dola Work 帮助](https://www.larksuite.com/hc/en-US/articles/902505116153-use-dola-work-in-lark) · [BytePlus 视频生成 API](https://docs.byteplus.com/zh-CN/docs/modelark/create-video-generation-task-api) · [ModelArk Seedance 2.5 官方指南](https://docs.byteplus.com/en/docs/modelark/seedance-2-5?refer=similarlabs_video-generation_emaki)
+
+[Dola 下载页](https://www.dola.com/download/) · [Lark Agent 接入能力](https://open.larksuite.com/document/mcp_open_tools)
 
 ## 冻结验收包
 
@@ -77,6 +80,7 @@
 - Node 24 型别、ESLint、工程契约、57 个测试文件共 1162 项 Vitest 通过。用本机进程内传输变通完成默认构建目标，规避 Windows 拒绝移除 esbuild 临时文件。
 - Windows Electron 的隔离测试页用真实本机控制面完成指派、启动、查询、浏览器原生单次提交、MP4 下载与稳定产物 ID 回读。可见免费报价缺失的另一任务在提交意图落盘前暂停。测试实例自然退出。
 - 恢复测试确认已记录 Dola 提交意图的任务重启后暂停，保留禁止重试、改派与编辑重跑的状态。实际在有明确额度和适用授权的 Dola 账号全链验收仍待执行。
+- Windows 隔离应用在 MP4 落盘、任务完成尚未登记时受控退出。重启时关闭 Dola 自动化，仍通过 Agent 接口查到原运行和同一产物 ID。启动恢复复核字节数、文件类型、原账号、运行 ID 和会话，无匹配凭据的任务继续暂停。增加该覆盖后，完整门禁通过 57 个文件、1163 项测试。
 
 ## 候选验收结果
 

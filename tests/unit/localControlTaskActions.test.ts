@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Account, Task } from '@doubao-studio/contracts';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Account, DownloadJob, Task } from '@doubao-studio/contracts';
 
 const state = vi.hoisted(() => ({
   files: {} as Record<string, unknown>,
@@ -7,6 +10,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  app: { getPath: vi.fn(() => tmpdir()) },
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
   dialog: {},
   session: { fromPartition: vi.fn(), defaultSession: {} },
@@ -26,7 +30,7 @@ vi.mock('../../main/utils/persistenceNormalization', () => ({
   normalizeDownloadJobs: (value: unknown) => ({ data: structuredClone(value), changed: false, warnings: [] }),
 }));
 
-import { assignTaskForLocalControl } from '../../main/ipc/tasks';
+import { assignTaskForLocalControl, downloadArtifactForLocalControl, registerTaskIPC } from '../../main/ipc/tasks';
 
 const baseTask: Task = {
   id: 'task-1', projectId: 'project-1', batchId: 'batch-1', prompt: 'secret',
@@ -79,5 +83,56 @@ describe('本机控制任务动作正式服务出口', () => {
     const result = assignTaskForLocalControl({ projectId: 'project-1', batchId: 'batch-1', taskId: 'task-1', accountId: 'dola-1' });
     expect(result).toEqual({ success: false, code: 'PLATFORM_NOT_VERIFIED' });
     expect(state.writes).toEqual([]);
+  });
+
+  it('重启只登记匹配原运行且已落盘的 Dola 文件，Agent 可回读，重复启动不重复登记', async () => {
+    const saveDir = mkdtempSync(join(tmpdir(), 'doubao-dola-recovery-'));
+    const urls = {
+      original: 'https://www.dola.com/chat/123456789',
+      unrelated: 'https://www.dola.com/chat/987654321',
+    };
+    const mp4 = Buffer.from('00000018667479706d703432', 'hex');
+    const cases = [
+      { id: 'promoted', status: 'downloading', url: urls.original, bytes: mp4.length },
+      { id: 'recorded', status: 'done', url: urls.original, bytes: mp4.length },
+      { id: 'other-chat', status: 'done', url: urls.unrelated, bytes: mp4.length },
+      { id: 'wrong-size', status: 'downloading', url: urls.original, bytes: mp4.length + 1 },
+    ] as const;
+    const time = baseTask.createdAt;
+    state.files['tasks.json'] = cases.map(({ id }): Task => ({
+      ...baseTask, id, assignedAccountId: 'dola-1', status: 'generating',
+      videoConfig: { model: 'seedance-2.0-fast', duration: '4s', aspectRatio: '16:9' },
+      runtime: {
+        provider: 'dola', runId: 'run-' + id, attempt: 1, stage: 'generating', message: '',
+        startedAt: time, stageStartedAt: time, lastHeartbeatAt: time, submittedAt: time,
+        conversationUrl: urls.original, input: { prompt: baseTask.prompt, mode: 'video', attachments: [] },
+      },
+    }));
+    const jobs = cases.map(({ id, status, url, bytes }, index): DownloadJob & { filePath: string } => {
+      const jobId = `12345678-1234-1234-1234-123456789ab${index}`;
+      return {
+        id: jobId, taskId: id, accountId: 'dola-1', mode: 'video', url, status, attempts: 1,
+        saveDir, filePath: join(saveDir, `dola-${jobId}.mp4`), bytes, createdAt: time, updatedAt: time,
+        dolaVideo: { runId: 'run-' + id, durationSeconds: 4 },
+      };
+    });
+    try {
+      for (const job of jobs) writeFileSync(job.filePath, mp4);
+      state.files['downloads.json'] = jobs;
+      registerTaskIPC()();
+      registerTaskIPC()();
+      const tasks = state.files['tasks.json'] as Task[];
+      expect(tasks.map((task) => [task.id, task.status, task.artifacts?.length])).toEqual([
+        ['promoted', 'done', 1], ['recorded', 'done', 1], ['other-chat', 'paused', 0], ['wrong-size', 'paused', 0],
+      ]);
+      expect((state.files['downloads.json'] as DownloadJob[]).map((job) => job.status)).toEqual(['done', 'done', 'done', 'failed']);
+      const verified = await downloadArtifactForLocalControl({
+        projectId: 'project-1', batchId: 'batch-1', taskId: 'promoted', artifactId: jobs[0].id,
+      });
+      expect(verified).toEqual({ success: true, code: 'ARTIFACT_ALREADY_SAVED', jobId: jobs[0].id, bytes: mp4.length });
+    } finally {
+      for (const job of jobs) unlinkSync(job.filePath);
+      rmdirSync(saveDir);
+    }
   });
 });

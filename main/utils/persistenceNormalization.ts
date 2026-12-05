@@ -800,6 +800,12 @@ function normalizeDownloadJobObject(raw: Record<string, unknown>, now: string): 
   job.saveDir = asString(raw.saveDir, '');
   job.filePath = asNonEmptyString(raw.filePath) ?? undefined;
   job.bytes = typeof raw.bytes === 'number' && raw.bytes >= 0 ? raw.bytes : undefined;
+  const dola = isObject(raw.dolaVideo) ? raw.dolaVideo : null;
+  const runId = asNonEmptyString(dola?.runId);
+  const durationSeconds = dola?.durationSeconds;
+  job.dolaVideo = runId && typeof durationSeconds === 'number' && Number.isFinite(durationSeconds)
+    ? { runId, durationSeconds }
+    : undefined;
   job.error = asNonEmptyString(raw.error) ?? undefined;
   job.createdAt = asISODate(raw.createdAt, now);
   job.updatedAt = asISODate(raw.updatedAt, now);

@@ -337,14 +337,21 @@ export class TaskService {
     return { success: true, data: task };
   }
 
-  completeDolaVideo(taskId: string, accountId: string, runId: string, artifact: TaskArtifact): TaskServiceResult<Task> {
+  completeDolaVideo(
+    taskId: string, accountId: string, runId: string, artifact: TaskArtifact, origin: 'active' | 'startup' = 'active',
+  ): TaskServiceResult<Task> {
     const tasks = this.readTasks();
     if (!tasks) return { success: false, error: WRITE_ERROR };
     const task = tasks.find((item) => item.id === taskId);
     const run = task?.runtime;
-    if (!task || task.assignedAccountId !== accountId || task.status !== 'generating' ||
-      run?.provider !== 'dola' || run.runId !== runId || run.conversationUrl !== artifact.conversationUrl ||
-      task.lock?.ownerId !== runId || Date.parse(task.lock.expiresAt) <= this.nowMs()) {
+    if (!task || task.assignedAccountId !== accountId || run?.provider !== 'dola' || run.runId !== runId ||
+      !run.submittedAt || !run.conversationUrl || run.conversationUrl !== artifact.conversationUrl) {
+      return { success: false, error: '任务、原对话或执行租约已变化' };
+    }
+    const eligible = origin === 'startup'
+      ? task.status === 'paused' && task.errorInfo?.code === 'submission_uncertain' && !task.lock
+      : task.status === 'generating' && task.lock?.ownerId === runId && Date.parse(task.lock.expiresAt) > this.nowMs();
+    if (!eligible) {
       return { success: false, error: '任务、原对话或执行租约已变化' };
     }
     const timestamp = this.now();
@@ -360,6 +367,7 @@ export class TaskService {
       history.finishedAt = timestamp;
       history.finalStage = 'completed';
       history.outcome = 'done';
+      history.errorCode = undefined;
       history.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(history.startedAt));
     }
     task.updatedAt = timestamp;

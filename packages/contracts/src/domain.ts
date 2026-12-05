@@ -283,6 +283,7 @@ export interface DownloadJob {
   saveDir: string;
   filePath?: string;
   bytes?: number;
+  dolaVideo?: { runId: string; durationSeconds: number };
   error?: string;
   createdAt: string;
   updatedAt: string;
