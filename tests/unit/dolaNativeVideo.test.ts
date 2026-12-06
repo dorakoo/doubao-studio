@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { observeDolaResult, runDolaNativeVideo } from '../../src/automation/dolaNativeVideo';
+import { matchesDolaVideoSubmission, observeDolaResult, runDolaNativeVideo } from '../../src/automation/dolaNativeVideo';
 import type { NativeVideoActions } from '../../src/automation/dolaNativeVideo';
 
 function fixture(): NativeVideoActions {
@@ -20,6 +20,16 @@ function fixture(): NativeVideoActions {
 }
 
 describe('Dola 原生视频运行链', () => {
+  it('接受带比例与旧版时长回执，拒绝比例、时长或提示词发生变化', () => {
+    const config = { model: 'seedance-2.0-fast', aspectRatio: '16:9', duration: '4s' } as const;
+    const prompt = '测试（固定机位）[无文字]。';
+    expect(matchesDolaVideoSubmission(`生成视频：${prompt}，16:9，4s`, prompt, config)).toBe(true);
+    expect(matchesDolaVideoSubmission(`生成视频：${prompt}, 4s`, prompt, config)).toBe(true);
+    expect(matchesDolaVideoSubmission(`生成视频：${prompt}，9:16，4s`, prompt, config)).toBe(false);
+    expect(matchesDolaVideoSubmission(`生成视频：${prompt}，16:9，5s`, prompt, config)).toBe(false);
+    expect(matchesDolaVideoSubmission(`生成视频：别的内容，16:9，4s`, prompt, config)).toBe(false);
+  });
+
   it('已受理运行恢复时只观察绑定的会话并下载，同 run 不重新提交', async () => {
     const actions = fixture();
     await observeDolaResult(actions, 4, actions.getUrl());

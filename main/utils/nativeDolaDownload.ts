@@ -9,7 +9,12 @@ function locateCardControl(kind: 'video' | 'download'): NativeDownloadPoint | nu
     card.querySelector('video'),
   );
   if (cards.length !== 1) return null;
-  const el = cards[0].querySelector(kind === 'video' ? 'video' : '[data-testid="edit_image_hover_tag_download_btn"]');
+  // Dola 新预览把 pointer events 交给播放器容器，内部 video 不参与命中。
+  const card = cards[0];
+  const wrappers = card.querySelectorAll('[class^="video-player-wrapper-"],[class*=" video-player-wrapper-"]');
+  const targets = kind === 'download' ? card.querySelectorAll('[data-testid="edit_image_hover_tag_download_btn"]') :
+    wrappers.length ? wrappers : card.querySelectorAll('video');
+  const el = targets.length === 1 ? targets[0] : undefined;
   if (!el || getComputedStyle(el).visibility !== 'visible') return null;
   const rect = el.getBoundingClientRect();
   const x = Math.floor(rect.left + rect.width / 2);

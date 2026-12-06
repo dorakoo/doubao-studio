@@ -15,6 +15,7 @@ type PageData = {
   receipt?: boolean;
   failure?: boolean;
   duration?: number;
+  previewPoint?: Point;
 };
 type VideoConfig = NonNullable<Task['videoConfig']>;
 const DOLA_FULL_CONTROLS_WIDTH = 1280;
@@ -38,8 +39,20 @@ function checkPageBlock(page: PageData): void {
   if (page.block) throw new DolaVideoError(page.block, PAGE_BLOCK_MESSAGES[page.block]);
 }
 
+/** Dola 新版在时长前附带显式比例，旧会话只有时长。 */
+export function matchesDolaVideoSubmission(sentText: string, prompt: string, config: VideoConfig): boolean {
+  const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim();
+  const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const comma = '\\s*[,，]\\s*';
+  const pattern = '^(?:生成视频\\s*[:：]\\s*)?' + escape(normalize(prompt)) +
+    '(?:' + comma + escape(config.aspectRatio) + ')?' + comma + escape(config.duration) + '$';
+  return new RegExp(pattern).test(normalize(sentText));
+}
+
 /** 仅使用页面可见控件以及当前任务对话中的消息卡片。 */
-function readDolaPage(operation: Operation, prompt: string, config: VideoConfig): PageData {
+function readDolaPage(
+  operation: Operation, prompt: string, config: VideoConfig, matchesSubmission: typeof matchesDolaVideoSubmission,
+): PageData {
   const denied = { ok: false };
   if (location.origin !== 'https://www.dola.com') return denied;
   const text = (element: Element): string => (element.textContent || '').replace(/\s+/g, ' ').trim();
@@ -52,6 +65,14 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
       (el) => visible(el) && !el.matches(':disabled,[aria-disabled="true"]') && predicate(el),
     );
     return matching.length === 1 ? matching[0] : undefined;
+  };
+  const point = (el: HTMLElement | undefined): Point | undefined => {
+    if (!el) return undefined;
+    const r = el.getBoundingClientRect();
+    const x = Math.floor(r.left + r.width / 2);
+    const y = Math.floor(r.top + r.height / 2);
+    const hit = document.elementFromPoint(x, y);
+    return hit && el.contains(hit) ? { x, y } : undefined;
   };
   const dialogs = [...document.querySelectorAll('[role="dialog"],[role="alert"],[aria-modal="true"]')].filter(visible);
   const billing = dialogs.map(text).join(' ');
@@ -69,12 +90,9 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
   const observe = (): PageData => {
     const messages = [...document.querySelectorAll('[data-testid="message-block-container"]')];
     const sentMessage = '[data-testid="send_message"] [data-testid="message_text_content"]';
-    const expectedPrompt = prompt.replace(/\s+/g, ' ').trim();
-    const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const submittedText = new RegExp('^(?:生成视频\\s*[:：]\\s*)?' + escape(expectedPrompt) + '\\s*[,，]\\s*' + escape(config.duration) + '$');
     const submitted = messages.filter((item) => {
       const sent = item.querySelector(sentMessage);
-      return !!sent && submittedText.test(text(sent));
+      return !!sent && matchesSubmission(text(sent), prompt, config);
     });
     if (submitted.length !== 1) return denied;
     const start = messages.indexOf(submitted[0]) + 1;
@@ -86,9 +104,15 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
     const successes = answers.filter((item) => /^(?:你的视频生成好了[。！]?)$/.test(
       text(item.querySelector('[data-testid="message_text_content"]') || item),
     ));
-    const video = successes.length === 1 ? successes[0].querySelector('video') : null;
+    const success = successes.length === 1 ? successes[0] : undefined;
+    const video = success?.querySelector('video') ?? undefined;
     const duration = video && Number.isFinite(video.duration) && video.readyState >= 1 ? video.duration : undefined;
-    return { ok: true, receipt, failure, duration };
+    // 静态封面仅在收到真实鼠标悬停后才加载视频和官方下载入口。
+    const preview = success && duration === undefined ?
+      select(success, '[class^="video-player-wrapper-"],[class*=" video-player-wrapper-"]', () => true) || video : undefined;
+    const previewPoint = point(preview);
+    if (preview && !previewPoint) preview.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    return { ok: true, receipt, failure, duration, previewPoint };
   };
   if (operation === 'observe') return observe();
 
@@ -97,14 +121,6 @@ function readDolaPage(operation: Operation, prompt: string, config: VideoConfig)
   const model = (): HTMLElement | undefined => select(root, 'button', (el) => /^模型\s*Dreamina Seedance/.test(text(el)));
   const options = (): HTMLElement | undefined => select(root, 'button', (el) => /^(?:自动|\d+:\d+)\s*·\s*\d+s$/.test(text(el)));
   const menu = select(document, '[role="menu"]', () => true);
-  const point = (el: HTMLElement | undefined): Point | undefined => {
-    if (!el) return undefined;
-    const r = el.getBoundingClientRect();
-    const x = Math.floor(r.left + r.width / 2);
-    const y = Math.floor(r.top + r.height / 2);
-    const hit = document.elementFromPoint(x, y);
-    return hit && el.contains(hit) ? { x, y } : undefined;
-  };
   const target = (el: HTMLElement | undefined): PageData => {
     const position = point(el);
     return position ? { ok: true, point: position } : denied;
@@ -241,13 +257,16 @@ export function createDolaNativeVideoPage(
     await webview.executeJavaScript('location.origin === "https://www.dola.com" ? innerWidth : 0') as number;
   const read = async (operation: Operation): Promise<PageData> => {
     const expression = '(' + readDolaPage.toString() + ')(' +
-      [operation, task.prompt, config].map((item) => JSON.stringify(item)).join(',') + ')';
+      [operation, task.prompt, config].map((item) => JSON.stringify(item)).join(',') +
+      ',(' + matchesDolaVideoSubmission.toString() + '))';
     return webview.executeJavaScript(expression) as Promise<PageData>;
   };
-  const click = async (point: Point): Promise<void> => {
+  const nativePoint = (point: Point): Point => {
     const zoom = native.getZoomFactor();
-    const x = Math.round(point.x * zoom);
-    const y = Math.round(point.y * zoom);
+    return { x: Math.round(point.x * zoom), y: Math.round(point.y * zoom) };
+  };
+  const click = async (point: Point): Promise<void> => {
+    const { x, y } = nativePoint(point);
     await native.sendInputEvent({ type: 'mouseMove', x, y });
     await native.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
     await native.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
@@ -312,7 +331,11 @@ export function createDolaNativeVideoPage(
     },
     preflight: () => read('preflight'),
     submit: click,
-    observe: () => read('observe'),
+    observe: async (): Promise<PageData> => {
+      const observed = await read('observe');
+      if (observed.previewPoint) await native.sendInputEvent({ type: 'mouseMove', ...nativePoint(observed.previewPoint) });
+      return observed;
+    },
     getUrl: () => webview.getURL(),
   };
 }
