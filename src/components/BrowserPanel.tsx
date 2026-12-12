@@ -12,6 +12,7 @@ import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { Input, message, Modal, notification, Switch, Tooltip } from 'antd';
 import type { Account, AccountAvailability, AccountAvailabilitySource, Task, TaskUpdateInput } from '../types';
 import { getDolaObservationTarget, validateDolaVideoTask } from '../utils/dolaManual';
+import { FREE_FAST_ONLY, FreeFastPause, requireFreeFast } from '../utils/freeFastPolicy';
 import { createDolaNativeVideoPage, DolaVideoError, observeDolaResult, runDolaNativeVideo } from '../automation/dolaNativeVideo';
 import { useAccountStore } from '../store/useAccountStore';
 import { useTaskStore } from '../store/useTaskStore';
@@ -1382,7 +1383,9 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (result === 'dismissed') await pause(350);
     };
     const materialAuthorizationNotificationKey = `material-authorization-${taskId}`;
+    const freeOnly = FREE_FAST_ONLY && mode === 'video';
     try {
+      if (freeOnly && videoConfig?.model !== 'seedance-2.0-fast') throw new FreeFastPause('fast_model_required');
       const settings = await window.electronAPI.settings.get();
       autoConfirmMaterialAuthorization = settings.autoConfirmMaterialAuthorization === true &&
         useTaskStore.getState().tasks.find(t => t.id === taskId)?.source !== 'csv';
@@ -1659,6 +1662,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           throw new AccountAvailabilityPauseError('素材安全确认未完成，请检查右侧页面；本次尚未提交', 'material_authorization_required');
         }
         if (authorization === 'present') {
+          if (freeOnly) throw new FreeFastPause('free_material_confirmation');
           const waitingMessage = autoConfirmMaterialAuthorization
             ? '已识别素材授权白名单，准备单次确认并只读回查'
             : '等待你在右侧页面确认素材授权；确认后将自动继续跟踪，系统不会代点或重复发送';
@@ -1770,6 +1774,11 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // 再把本次提交意图持久化；写入失败或运行已变化时绝不点击页面。
       if (!submissionMarkedAt) {
         if (mode === 'video') await requireMode('video', true);
+        if (freeOnly) {
+          await requireFreeFast(webview, videoConfig, true);
+          await pause(900);
+          await requireFreeFast(webview, videoConfig);
+        }
         submissionMarkedAt = await markSubmissionIntent('submitting', '正在发送...');
       } else {
         await updateTaskRuntime(taskId, {
@@ -1791,6 +1800,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (!authorizationTriggeredSubmission) {
         try {
           if (mode === 'video') await requireMode('video', true);
+          if (freeOnly) await requireFreeFast(webview, videoConfig);
           submitted = await Promise.race([
             submitPromptWithNativeClick(webview),
             new Promise<boolean>((_, rej) => setTimeout(() => rej(new Error('提交超时')), 10000)),
@@ -2055,6 +2065,11 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // 传入第一个 URL 作为 result（向后兼容），outputs 传完整数组
       await completeAutomation(taskId, accountId, imageUrls[0] || '', imageUrls);
     } catch (err: any) {
+      if (err instanceof FreeFastPause) {
+        // 在提交意图之前暂停；重启时保留原因，不进入等待登录的恢复逻辑。
+        await pauseAutomation(taskId, accountId, err.message, { status: 'paused', code: err.code });
+        return;
+      }
       const cancelled = err?.name === 'AbortError';
       const safetyPaused = err instanceof SubmissionSafetyPauseError;
       const availabilityPaused = err instanceof AccountAvailabilityPauseError;

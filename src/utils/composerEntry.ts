@@ -80,11 +80,13 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
     };
     let end = Date.now() + (verifyOnly ? 1000 : 15000);
     let state = 'entry', waitingPopup = 0;
+    let pendingButton, pendingRoot, pendingRect, pendingSince = 0;
     do {
       attempts++;
       if (video && !unchanged()) return report(false,'conversation_changed');
       const popup = inspectPopup(!waitingPopup);
       if (popup.present) {
+        pendingButton = null;
         if (popup.blocked) return report(false,'unknown_dialog');
         if (popup.clicked) { clicks.push('promo'); waitingPopup = Date.now() + 1500; }
         if (Date.now() >= waitingPopup) return report(false,'promo_stuck');
@@ -96,7 +98,7 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
         all(el,'textarea,[contenteditable="true"],[role="textbox"]').some(e => !e.readOnly && hit(e)));
       if (roots.length > 1) return report(false,'ambiguous_composer');
       root = roots[0];
-      if (!root) { await sleep(200); continue; }
+      if (!root) { pendingButton = null; await sleep(200); continue; }
       // 技能栏新版会把同一个退出按钮嵌套渲染两次。仅用它确认模式，不点击退出。
       const markers = video ? all(root,'[data-testid="skill_input_exit_button"]') : [];
       const skills = markers.filter(e => !markers.some(parent => parent !== e && parent.contains(e)));
@@ -127,8 +129,21 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
         const options = entries.length ? entries : triggers;
         candidates = options.length;
         if (candidates > 1) return report(false,'ambiguous_entry');
+        if (!candidates) pendingButton = null;
         if (candidates === 1) {
           trigger = options[0];
+          // 新对话加载期间技能栏会重新挂载。等同一编辑区、按钮及命中位置稳定再单击。
+          if (video && entries.length) {
+            const rect = trigger.getBoundingClientRect();
+            const key = [rect.left,rect.top,rect.width,rect.height].map(Math.round).join(',');
+            if (pendingButton !== trigger || pendingRoot !== root || pendingRect !== key) {
+              pendingButton = trigger;
+              pendingRoot = root;
+              pendingRect = key;
+              pendingSince = Date.now();
+            }
+            if (Date.now() - pendingSince < 600) { await sleep(200); continue; }
+          }
           const menu = !entries.length || trigger.hasAttribute('aria-haspopup');
           if (!choose(trigger,menu ? 'trigger' : 'entry')) return report(false,'entry_covered');
           state = menu ? 'menu' : 'controls';

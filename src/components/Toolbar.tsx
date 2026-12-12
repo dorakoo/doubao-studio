@@ -9,6 +9,7 @@
  */
 
 import React from 'react';
+import { FREE_FAST_ONLY } from '../utils/freeFastPolicy';
 import {
   MinusOutlined,
   BorderOutlined,
@@ -332,8 +333,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({ sidebarCollapsed, onToggleSide
           <span className="text-lg font-bold text-db-accent tracking-tight">
             豆包工作室
           </span>
-          <span className="text-2xs text-db-text-muted bg-db-surface px-1.5 py-0.5 rounded">
-            v2.0
+            <span className="text-2xs text-db-text-muted bg-db-surface px-1.5 py-0.5 rounded whitespace-nowrap"
+              title={FREE_FAST_ONLY ? '豆包视频仅使用 Seedance 2.0 Fast，网页未确认免费时暂停。Dola 使用独立额度规则。' : undefined}>
+              {FREE_FAST_ONLY ? '豆包 Fast · 仅免费' : 'v2.0'}
           </span>
         </div>
         <ProjectSwitcher />

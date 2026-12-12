@@ -69,6 +69,8 @@ async function layout(kind: string, verifyOnly = false): Promise<{ log: string[]
       return selected && kind !== 'missing-controls' ? [make('')] : [];
     }
     if (sel.startsWith('button')) {
+      if (kind === 'remount') return now < 400 ? [make('视频生成','stale')] : [tab];
+      if (kind === 'unstable') return [make('视频生成','stale')];
       if (kind.startsWith('skill')) {
         if (now < 600) return [question];
         return kind === 'skill-duplicate' ? [skill,skill] : [skill,question];
@@ -106,6 +108,7 @@ describe('批量入口全程点击轨迹', () => {
     ['skill-outer',['entry'],'ready'],['skill-inside',[],'entry_missing'],
     ['skill-more',[],'entry_missing'],['skill-no-bar',[],'entry_missing'],
     ['skill-duplicate',[],'ambiguous_entry'],
+    ['remount',['entry'],'ready'],['unstable',[],'entry_missing'],
     ['badge-nested',['entry'],'ready'],['badge-incomplete',['entry'],'controls_missing'],
     ['badge-image',['entry'],'controls_missing'],['badge-duplicate',['entry'],'ambiguous_mode'],
   ] as const)('%s', async (name,clicks,reason) => {

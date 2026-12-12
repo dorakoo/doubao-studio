@@ -4,11 +4,15 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 
-const options = Object.fromEntries(['project','batch','task','run','file','request','count','control'].map(k=>[k,{type:'string'}]));
+const options = Object.fromEntries(['project','batch','task','run','file','request','count','control','artifact'].map(k=>[k,{type:'string'}]));
 async function main() {
   const {values:v,positionals:[action]} = parseArgs({options,allowPositionals:true});
   const preview = existsSync(new URL('./豆包工作室-批量验收.exe',import.meta.url));
-  const dir = v.control || join(process.env.APPDATA,preview ? 'doubao-studio-batch-preview' : 'doubao-studio-desktop','DoubaoStudioControl');
+  const freeFast = existsSync(new URL('./豆包工作室-Fast免费验收.exe',import.meta.url));
+  // 验收包缺失主程序或混放多版本时，不能回退连接正式队列。
+  if ((preview && freeFast) || (!preview && !freeFast && existsSync(new URL('./resources/app.asar',import.meta.url)))) throw Error();
+  const profile = freeFast ? 'doubao-studio-free-fast' : preview ? 'doubao-studio-batch-preview' : 'doubao-studio-desktop';
+  const dir = v.control || join(process.env.APPDATA,profile,'DoubaoStudioControl');
   const info = JSON.parse(readFileSync(join(dir,'control-info.json'),'utf8'));
   if (info.address !== '127.0.0.1' || !Number.isInteger(info.port) || info.port < 1 || info.port > 65535) throw Error();
   const token = readFileSync(join(dir,'control-token'),'utf8').trim();
@@ -51,6 +55,8 @@ async function main() {
   if (action === 'arm') return arm(v.batch,Number(v.count),v.request);
   const tasks = project+'/batches/'+id(v.batch)+'/tasks';
   if (action === 'query') return call(tasks+(v.task ? '/'+id(v.task) : ''));
+  if (action === 'artifacts') return call(tasks+'/'+id(v.task)+'/artifacts');
+  if (action === 'download') return call(tasks+'/'+id(v.task)+'/artifacts/'+id(v.artifact)+'/download',{requestId:id(v.request)});
   if (action === 'reconcile') return call(tasks+'/'+id(v.task)+'/reconcile',{requestId:id(v.request),runId:id(v.run)});
   throw Error();
 }

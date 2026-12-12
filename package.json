@@ -31,6 +31,7 @@
     "build": "pnpm run build:renderer && pnpm run build:main",
     "start": "electron .",
     "pack": "pnpm run build && electron-builder --dir",
+    "pack:free-fast": "pnpm run build:main && vite build --mode free-fast --outDir release/free-fast-web && electron-builder --win --x64 --dir --publish never --config scripts/free-fast-builder.cjs",
     "dist": "pnpm run build && electron-builder",
     "dist:win": "pnpm run build && electron-builder --win",
     "lint": "eslint . --max-warnings 149",
