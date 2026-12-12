@@ -33,15 +33,35 @@ async function layout(kind: string): Promise<{ log: string[]; result: EntryRepor
   });
   const question = make('免费 AI 视频生成工具的使用限制？','question');
   const tab = make('视频生成','entry'), trigger = make('对话','trigger');
+  // EP01 S08 实测布局。推荐容器在整个编辑区外，“对话”没有关联菜单。
+  const outer = {contains: (node: unknown): boolean => node === root};
+  const bar = {querySelectorAll: (): unknown[] => [tab, make('图片生成')]};
+  const inner = {contains: (): boolean => false};
+  const skill = {
+    ...tab,
+    getAttribute: (key: string): string | null => key === 'data-testid'
+      ? kind === 'skill-more' ? 'skill_bar_button_more' : 'skill_bar_button_17' : null,
+    matches: (sel: string): boolean => sel.startsWith('button[data-testid'),
+    closest: (sel: string): unknown => {
+      if (sel.includes('suggest') && sel.includes('class*=')) return kind === 'skill-inside' ? inner : outer;
+      if (sel.includes('deterministic-overflow-list')) return kind === 'skill-no-bar' ? null : bar;
+      return null;
+    },
+  };
+  const unbound = {...trigger, getAttribute: (): null => null};
   const heading = make('下载电脑版');
   const promo = { ...make(kind === 'fee' ? '下载电脑版 使用完整功能 付费' : '下载电脑版 使用完整功能 下次提醒我'),
     offsetParent: null, querySelectorAll: (s: string) => s.startsWith('h1') ? [heading] : [make('下载电脑版','download'),make('下次提醒我','snooze')] };
-  const root = { ...make(''), querySelectorAll: (sel: string) => {
+  const root = { ...make(''), contains: (node: unknown): boolean => node !== outer, querySelectorAll: (sel: string) => {
     if (sel.startsWith('textarea')) return [make('')];
     if (sel.startsWith('[data-testid')) return selected ? [tab] : [];
-    if (sel.startsWith('[data-valid')) return kind === 'menu' ? [trigger] : [];
+    if (sel.startsWith('[data-valid')) return kind === 'menu' ? [trigger] : kind.startsWith('skill') ? [unbound] : [];
     if (sel.includes('video-model') || sel.includes('creation-params')) return selected && kind !== 'missing-controls' ? [make('')] : [];
     if (sel.startsWith('button')) {
+      if (kind.startsWith('skill')) {
+        if (now < 600) return [question];
+        return kind === 'skill-duplicate' ? [skill,skill] : [skill,question];
+      }
       if (kind === 'only' || kind === 'menu' || (kind === 'delay' && now < 500)) return [question];
       if (kind === 'duplicate') return [tab,tab];
       return kind === 'reverse' ? [tab,question] : [question,tab];
@@ -72,6 +92,9 @@ describe('批量入口全程点击轨迹', () => {
     ['only',[],'entry_missing'],['duplicate',[],'ambiguous_entry'],['menu',['trigger','option'],'ready'],
     ['missing-controls',['entry'],'controls_missing'],['promo',['snooze','entry'],'ready'],
     ['late',['entry','snooze'],'ready'],['stuck',['snooze'],'promo_stuck'],['fee',[],'unknown_dialog'],
+    ['skill-outer',['entry'],'ready'],['skill-inside',[],'entry_missing'],
+    ['skill-more',[],'entry_missing'],['skill-no-bar',[],'entry_missing'],
+    ['skill-duplicate',[],'ambiguous_entry'],
   ] as const)('%s', async (name,clicks,reason) => {
     const {log,result} = await layout(name);
     expect(log).toEqual(clicks);

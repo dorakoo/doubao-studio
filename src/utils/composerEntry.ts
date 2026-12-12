@@ -103,9 +103,22 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
       if (ready) return report(true,'ready');
       if (verifyOnly || active) { state = 'controls'; await sleep(200); continue; }
       if (state === 'entry') {
-        const entries = all(root,'button,[role="button"],[role="tab"]').filter(e => exact(e) &&
-          !e.closest('[role="menu"],[role="listbox"],[class*="suggest"],[class*="recommend"]'));
-        const triggers = all(root,'[data-valid-btn="mode-select-action-btn"]');
+        const entries = all(root,'button,[role="button"],[role="tab"]').filter(e => {
+          if (!exact(e) || e.closest('[role="menu"],[role="listbox"]')) return false;
+          const recommendation = e.closest('[class*="suggest"],[class*="recommend"]');
+          if (!recommendation) return true;
+          // 新首页把编辑区和推荐问题包在同一外层。仅放行编辑区内的原生技能栏，
+          // 不能放行推荐列表内部的同名按钮，也不能单凭编号决定生成类型。
+          if (root.contains(recommendation) || !recommendation.contains(root) ||
+              !e.matches('button[data-testid^="skill_bar_button_"]') ||
+              !/^skill_bar_button_\d+$/.test(e.getAttribute('data-testid')) ||
+              !labels.includes((e.innerText || '').trim())) return false;
+          const bar = e.closest('[class*="deterministic-overflow-list-"]');
+          return !!bar && root.contains(bar) && all(bar,'button[data-testid^="skill_bar_button_"]').length > 1;
+        });
+        // 未绑定菜单的“对话”选择器可能先于技能栏挂载，等待直接入口，避免误切模式。
+        const triggers = all(root,'[data-valid-btn="mode-select-action-btn"]').filter(e =>
+          e.id || e.getAttribute('aria-controls') || e.getAttribute('aria-owns'));
         const options = entries.length ? entries : triggers;
         candidates = options.length;
         if (candidates > 1) return report(false,'ambiguous_entry');
