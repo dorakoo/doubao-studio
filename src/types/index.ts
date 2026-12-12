@@ -107,10 +107,10 @@ export const VIDEO_MODEL_LABELS: Record<VideoModel, string> = {
 
 /** 视频模型消耗说明 */
 export const VIDEO_MODEL_COST: Record<VideoModel, string> = {
-  'seedance-2.5': '每 5 秒 1 单位',
-  'seedance-2.0': '每 5 秒 1 单位',
-  'seedance-2.0-fast': '每 5 秒 1 单位',
-  'seedance-2.0-mini': '每 5 秒 1 单位',
+  'seedance-2.5': '预计 4–5 秒 1 点，6–15 秒 2 点',
+  'seedance-2.0': '预计 4–5 秒 1 点，6–15 秒 2 点',
+  'seedance-2.0-fast': '预计 4–5 秒 1 点，6–15 秒 2 点',
+  'seedance-2.0-mini': '预计 4–5 秒 1 点，6–15 秒 2 点',
 };
 
 /** 生成模式配置 */

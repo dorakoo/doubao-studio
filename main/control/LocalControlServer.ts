@@ -99,6 +99,7 @@ function sanitizeTask(task: Task): Record<string, unknown> {
     runId: task.runtime?.runId,
     stage: task.runtime?.stage,
     attempt: task.runtime?.attempt,
+    estimatedQuotaUnits: task.runtime?.estimatedQuotaUnits,
     errorCode: task.errorInfo?.code,
     entryTrace: /^composer:[a-z_]+:\d+(?::(?:entry|promo|trigger|option))*$/.test(task.runtime?.controlReadiness?.entryTrace || '')
       ? task.runtime?.controlReadiness?.entryTrace : undefined,

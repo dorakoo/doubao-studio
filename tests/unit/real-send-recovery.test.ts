@@ -104,6 +104,12 @@ describe('CSV 多语言提示词全文守卫', () => {
 });
 
 describe('P0-1 startNewConversation 状态机', () => {
+  it('等待新页面加载，超时不能把旧页空输入框判为就绪', async () => {
+    const webview = createMockWebview(() => true);
+    webview.loadURL = () => new Promise<void>(() => {});
+    expect(await startNewConversation(webview, 15)).toEqual({ ok:false, reason:'PAGE_NOT_READY' });
+    expect(webview.calls).toHaveLength(0);
+  });
   it('输入框不可用（waitForChatReady 超时）→ PAGE_NOT_READY fail-closed', async () => {
     const webview = createMockWebview(() => false);
     const result = await startNewConversation(webview, 300);

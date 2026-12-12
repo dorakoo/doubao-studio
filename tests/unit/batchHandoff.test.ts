@@ -14,6 +14,7 @@ import { CsvBatches } from '../../main/control/CsvBatches';
 import { composerProgram, type EntryReport } from '../../src/utils/composerEntry';
 import { closeVideoParamsMenu, type WebviewHandle } from '../../src/utils/doubaoBridge';
 import { resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
+import { classifyGenerationConfirmationText, samePendingConfirmation } from '../../src/utils/generationConfirmation';
 import { handleControlCommand } from '../../src/control/handleControlCommand';
 import { createAcceptedObservationBinding } from '../../src/utils/acceptedObservation';
 
@@ -242,6 +243,16 @@ it('真实回环服务 + Repository，12 行、5 账号、并发、3 失败、9 
     const {rmdirSync} = await import('node:fs');
     rmdirSync(dir);
   }
+});
+
+it('独立参数卡只延续同模型、时长和比例的确认等待', () => {
+  const card = classifyGenerationConfirmationText('视频生成参数确认 Seedance 2.0 Fast 时长：6 秒 比例：16:9');
+  expect(samePendingConfirmation(card,{...card,duration:'6s'})).toBe(true);
+  expect(samePendingConfirmation(card,{...card,state:'absent'})).toBe(false);
+  expect(samePendingConfirmation(card,{...card,model:'Seedance 2.0 Mini'})).toBe(false);
+  expect(samePendingConfirmation(card,{...card,duration:'15s'})).toBe(false);
+  expect(samePendingConfirmation(card,{...card,aspectRatio:undefined})).toBe(false);
+  expect(samePendingConfirmation(undefined,card)).toBe(false);
 });
 
 it('原会话确认后只关联同一轮视频，错运行、重复提示词和普通回答不绑定', async () => {

@@ -25,6 +25,7 @@ function fixture(kind: string): WebviewHandle {
       if (sel.startsWith('textarea')) return [editor];
       if (sel.startsWith('#flow-end')) return [send];
       if (kind === 'blocked') return [node(quote),node('免费额度不足，升级会员')];
+      if (kind === 'cost') return [node('本次将消耗 3 点')];
       return kind === 'free' || kind === 'covered' ? [node(quote)] : [editor,node('预计剩余 6 单位')];
     },
   };
@@ -32,7 +33,7 @@ function fixture(kind: string): WebviewHandle {
     elementFromPoint: (): object => kind === 'covered' ? root : send,
     querySelectorAll: (sel: string): unknown[] => {
       if (sel === '#input-engine-container') return [root];
-      if (sel.startsWith('[role="tooltip"]')) return [node(quote,'price')];
+      if (sel.startsWith('[role="tooltip"]')) return kind === 'silent' ? [] : [node(quote,'price')];
       return kind === 'modal' ? [node('确认')] : [];
     },
   };
@@ -52,7 +53,7 @@ describe('豆包 Fast 免费限定版', () => {
   it.each([
     ['mini','fast_controls_changed'],['wrong','fast_controls_changed'],
     ['covered','fast_controls_changed'],['blocked','free_quote_blocked'],
-    ['modal','free_quote_blocked'],['unrelated','free_quote_unconfirmed'],
+    ['modal','free_quote_blocked'],['cost','free_quote_blocked'],['unrelated','free_quote_blocked'],
   ])('不以提示词、未关联提示或预计余额代替报价 %s', async (kind: string, code: string) => {
     await expect(requireFreeFast(fixture(kind),config)).rejects.toMatchObject({code});
   });
@@ -60,10 +61,10 @@ describe('豆包 Fast 免费限定版', () => {
     await expect(requireFreeFast(fixture('free'),{...config,model:'seedance-2.0-mini'}))
       .rejects.toMatchObject({code:'fast_model_required'});
   });
-  it('悬停本身不授予发送许可，回读异常暂停', async () => {
-    const view = fixture('unrelated');
+  it('无报价时允许进入本地预算检查，回读异常仍暂停', async () => {
+    const view = fixture('silent');
     await requireFreeFast(view,config,true);
-    await expect(requireFreeFast(view,config)).rejects.toMatchObject({code:'free_quote_unconfirmed'});
+    await expect(requireFreeFast(view,config)).resolves.toBeUndefined();
     view.executeJavaScript = async (): Promise<never> => { throw Error('detached'); };
     await expect(requireFreeFast(view,config)).rejects.toMatchObject({code:'free_quote_unconfirmed'});
   });
@@ -74,6 +75,9 @@ describe('豆包 Fast 免费限定版', () => {
     expect(panel.indexOf('await requireFreeFast(webview, videoConfig);')).toBeGreaterThan(0);
     expect(panel.indexOf('await requireFreeFast(webview, videoConfig);')).toBeLessThan(intent);
     expect(panel.indexOf(check)).toBeGreaterThan(intent);
+    const reserve = panel.indexOf("updateSeedanceQuota(accountId, 'reserve'");
+    expect(reserve).toBeGreaterThan(intent);
+    expect(reserve).toBeLessThan(panel.indexOf(check));
     expect(panel.indexOf(check)).toBeLessThan(panel.indexOf('submitPromptWithNativeClick(webview)'));
   });
 });

@@ -7,6 +7,18 @@ export interface GenerationConfirmationEvidence {
   aspectRatio?: string;
 }
 
+/** 只用于延续原运行的人工确认等待。不能据此判定生成中、完成或授权发送。 */
+export function samePendingConfirmation(
+  saved: Omit<GenerationConfirmationEvidence, 'state'> | undefined,
+  visible: GenerationConfirmationEvidence,
+): boolean {
+  const clean = (value?: string): string => (value || '').replace(/\s+/g, '').toLowerCase().replace(/秒$/, 's');
+  return !!saved?.marker && visible.state === 'present' && saved.marker === visible.marker &&
+    !!saved.model && !!saved.duration && !!saved.aspectRatio &&
+    clean(saved.model) === clean(visible.model) && clean(saved.duration) === clean(visible.duration) &&
+    clean(saved.aspectRatio) === clean(visible.aspectRatio);
+}
+
 export function classifyGenerationConfirmationText(text: string, detectedAt = new Date().toISOString()): GenerationConfirmationEvidence {
   const normalized = (text || '').replace(/\s+/g, ' ').trim();
   const parameterMarker = /视频生成参数确认/.test(normalized);

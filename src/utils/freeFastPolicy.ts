@@ -9,7 +9,8 @@ const reasons = {
   fast_model_required: '本版仅允许 Seedance 2.0 Fast，已暂停',
   fast_controls_changed: 'Fast 模型、比例、时长或输入区回读不一致，已暂停',
   free_quote_blocked: '检测到费用、权益限制或待处理弹窗，已暂停',
-  free_quote_unconfirmed: '网页未明确显示本次生成免费，已暂停。工作室预计余额仅供参考',
+  free_quote_unconfirmed: '费用检查未完成，已暂停',
+  local_quota_unavailable: '本地预计额度不足或记账未完成，未发送',
   free_material_confirmation: '素材确认可能直接提交，免费限定版已暂停',
 } as const;
 export type FastBlock = keyof typeof reasons;
@@ -52,7 +53,7 @@ export function fastReadbackProgram(config: FastVideo, hover: boolean): string {
       !e.contains(editors[0]) && !editors[0].contains(e) &&
       !e.closest('article,aside,[role="log"],[data-testid*="suggest"],[class*="recommend-item"]'));
     const tips=all('[role="tooltip"],[role="alert"],[class*="toast"],[class*="popover"]');
-    if ([...parts,...tips].some(e=>/额度不足|次数不足|用完|已用尽|已耗尽|付费|收费|支付|会员|升级|充值|订阅|积分|扣费|购买|开通|余额|超出|[¥￥$]/.test(text(e))))
+    if ([...parts,...tips].some(e=>/不足|用完|用尽|耗尽|已达上限|剩余\s*0|暂无额度|付费|收费|支付|会员|升级|充值|订阅|积分|扣费|购买|开通|余额|超出|限购|金币|钻石|豆币|\d+(?:\.\d+)?\s*(?:元|点|币)|[¥￥$]|paywall|subscribe|upgrade|credits?|insufficient/i.test(text(e))))
       return 'free_quote_blocked';
     if (${hover}) {
       const opts={bubbles:true,clientX:x,clientY:y,view:window};
@@ -61,7 +62,10 @@ export function fastReadbackProgram(config: FastVideo, hover: boolean): string {
     }
     const related=tips.filter(e=>e.id && button.getAttribute('aria-describedby')===e.id);
     const free=/^(?:本次|此次)(?:视频)?生成(?:将|会)?(?:消耗(?:每日|今日)?免费额度|免费|使用(?:每日|今日)?免费额度)[。！]?$/;
-    return [...parts,...related].some(e=>free.test(text(e))) ? 'free' : 'free_quote_unconfirmed';
+    const explicit=[...parts,...related].some(e=>free.test(text(e)));
+    if ([...parts,...tips].some(e=>!(explicit && free.test(text(e))) && /不免费|非免费|计费|消耗|扣除|价格|售价|费用|收费|试用|套餐|付[款钱]|quota|price|cost/i.test(text(e))))
+      return 'free_quote_blocked';
+    return explicit ? 'free' : 'no_price_displayed';
   })()`;
 }
 
@@ -75,7 +79,8 @@ export async function requireFreeFast(
       webview.executeJavaScript(fastReadbackProgram(config, hover)),
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 3000); }),
     ]);
-    if (result === 'free' || (hover && result === 'free_quote_unconfirmed')) return;
+    // 仅网页检查完整且没有价格提示时，允许进入本地预占。异常不能当作隐藏额度。
+    if (result === 'free' || result === 'no_price_displayed') return;
     if (result === 'fast_controls_changed' || result === 'free_quote_blocked') throw new FreeFastPause(result);
   } catch (error: unknown) {
     if (error instanceof FreeFastPause) throw error;

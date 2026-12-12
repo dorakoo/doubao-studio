@@ -486,6 +486,8 @@ function normalizeRuntime(raw: unknown, taskMode: GenerationMode, now: string): 
     stageStartedAt: asISODate(r.stageStartedAt, now),
     lastHeartbeatAt: asISODate(r.lastHeartbeatAt, now),
     submittedAt: (() => { const v = r.submittedAt; return isValidISODate(v) ? v : undefined; })(),
+    estimatedQuotaUnits: isValidISODate(r.submittedAt) && (r.estimatedQuotaUnits === 1 || r.estimatedQuotaUnits === 2)
+      ? r.estimatedQuotaUnits : undefined,
     provider: optionalOneOf(r.provider, VALID_ACCOUNT_PLATFORMS),
     conversationUrl: asNonEmptyString(r.conversationUrl) ?? undefined,
     acceptanceObservation: normalizeAcceptanceObservation(r.acceptanceObservation),

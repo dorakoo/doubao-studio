@@ -80,7 +80,7 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
     };
     let end = Date.now() + (verifyOnly ? 1000 : 15000);
     let state = 'entry', waitingPopup = 0;
-    let pendingButton, pendingRoot, pendingRect, pendingSince = 0;
+    let pendingButton, pendingRoot, pendingRect, pendingSince = 0, lostEditor = false;
     do {
       attempts++;
       if (video && !unchanged()) return report(false,'conversation_changed');
@@ -98,6 +98,7 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
         all(el,'textarea,[contenteditable="true"],[role="textbox"]').some(e => !e.readOnly && hit(e)));
       if (roots.length > 1) return report(false,'ambiguous_composer');
       root = roots[0];
+      lostEditor = !root;
       if (!root) { pendingButton = null; await sleep(200); continue; }
       // 技能栏新版会把同一个退出按钮嵌套渲染两次。仅用它确认模式，不点击退出。
       const markers = video ? all(root,'[data-testid="skill_input_exit_button"]') : [];
@@ -134,6 +135,9 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
           trigger = options[0];
           // 新对话加载期间技能栏会重新挂载。等同一编辑区、按钮及命中位置稳定再单击。
           if (video && entries.length) {
+            if (document.readyState && document.readyState !== 'complete') {
+              pendingButton = null; await sleep(200); continue;
+            }
             const rect = trigger.getBoundingClientRect();
             const key = [rect.left,rect.top,rect.width,rect.height].map(Math.round).join(',');
             if (pendingButton !== trigger || pendingRoot !== root || pendingRect !== key) {
@@ -142,7 +146,7 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
               pendingRect = key;
               pendingSince = Date.now();
             }
-            if (Date.now() - pendingSince < 600) { await sleep(200); continue; }
+            if (Date.now() - pendingSince < 1500) { await sleep(200); continue; }
           }
           const menu = !entries.length || trigger.hasAttribute('aria-haspopup');
           if (!choose(trigger,menu ? 'trigger' : 'entry')) return report(false,'entry_covered');
@@ -164,6 +168,6 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
       }
       await sleep(200);
     } while (Date.now() < end);
-    return report(false,waitingPopup ? 'promo_stuck' : state + '_missing');
+    return report(false,waitingPopup ? 'promo_stuck' : lostEditor && state === 'controls' ? 'editor_lost' : state + '_missing');
   })()`;
 }

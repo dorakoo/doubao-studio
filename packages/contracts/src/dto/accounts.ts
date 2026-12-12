@@ -51,7 +51,7 @@ export interface AccountSetPinnedParams {
 
 export interface AccountUpdateSeedanceQuotaParams {
   id: string;
-  action: 'consume' | 'exhausted';
+  action: 'consume' | 'exhausted' | 'reserve';
   units?: number;
 }
 

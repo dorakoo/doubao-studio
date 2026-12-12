@@ -50,7 +50,7 @@ const electronAPI = {
       ipcRenderer.invoke('accounts:setStatus', { id, status }),
     setPinned: (id: string, pinned: boolean): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('accounts:setPinned', { id, pinned }),
-    updateSeedanceQuota: (id: string, action: 'consume' | 'exhausted', units?: number): Promise<{ success: boolean; account?: Account }> =>
+    updateSeedanceQuota: (id: string, action: 'consume' | 'exhausted' | 'reserve', units?: number): Promise<{ success: boolean; account?: Account }> =>
       ipcRenderer.invoke('accounts:updateSeedanceQuota', { id, action, units }),
     updateHealth: (id: string, action: 'success' | 'failure' | 'verification' | 'login_expired' | 'clear', errorCode?: string): Promise<{ success: boolean; account?: Account }> =>
       ipcRenderer.invoke('accounts:updateHealth', { id, action, errorCode }),

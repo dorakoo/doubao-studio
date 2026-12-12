@@ -30,7 +30,7 @@ import type { VideoControlReadinessResult } from './videoControlReadiness';
 /** webview 最小接口（Electron 渲染进程 webview 元素） */
 export interface WebviewHandle {
   executeJavaScript(code: string): Promise<any>;
-  loadURL(url: string): void;
+  loadURL(url: string): void | Promise<void>;
   getURL(): string;
   sendInputEvent?(event: ElectronInputEvent): void;
 }
@@ -4710,7 +4710,17 @@ export async function startNewConversation(webview: WebviewHandle, readinessTime
   try {
     const chatRoot = getPlatformChatRoot(webview);
     if (!chatRoot) return { ok: false, reason: 'PLATFORM_UNRECOGNIZED' };
-    webview.loadURL(chatRoot);
+    // 导航尚未完成时，旧页的空编辑器也可能满足就绪探针。
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const loaded = await Promise.race([
+        Promise.resolve(webview.loadURL(chatRoot)).then(() => true),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), readinessTimeoutMs); }),
+      ]);
+      if (!loaded) return { ok: false, reason: 'PAGE_NOT_READY' };
+    } finally {
+      clearTimeout(timer);
+    }
     const ready = await waitForChatReady(webview, readinessTimeoutMs);
     if (!ready) {
       return { ok: false, reason: 'PAGE_NOT_READY' };

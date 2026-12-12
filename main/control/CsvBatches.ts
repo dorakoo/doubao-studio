@@ -3,13 +3,13 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Account, Task } from '@doubao-studio/contracts';
 import type { TaskService } from '../core/TaskService';
-import { VIDEO_DAILY_UNITS } from '../utils/videoQuota';
+import { estimateDoubaoUnits, VIDEO_DAILY_UNITS } from '../utils/videoQuota';
 import { parseCsv } from '../utils/csv';
 
 type Body = Record<string, unknown>;
 export type BatchReply = { ok: boolean; code: string; rows?: Body[]; [key: string]: unknown };
 const reject = (code: string, row?: number): BatchReply => ({ ok: false, code, ...(row ? { row } : {}) });
-const units = (task: Task): number => task.mode === 'video' ? Math.ceil(parseInt(task.videoConfig?.duration || '10', 10) / 5) : 0;
+const units = (task: Task): number => task.mode === 'video' ? estimateDoubaoUnits(task.videoConfig?.duration) : 0;
 const digest = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
 
 function asset(root: string, name: string, audio: boolean): string {

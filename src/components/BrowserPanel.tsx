@@ -68,7 +68,7 @@ import { availabilityBlocksAutomation, probeAccountAvailability } from '../utils
 import { isExperimentalNoWatermarkEnabled, setExperimentalNoWatermarkEnabled } from '../utils/experimentalNoWatermark';
 import { decideMaterialAuthorizationProgress } from '../utils/materialAuthorization';
 import { selectQuotaFallbackAccount } from '../utils/quotaRecovery';
-import type { GenerationConfirmationEvidence } from '../utils/generationConfirmation';
+import { samePendingConfirmation, type GenerationConfirmationEvidence } from '../utils/generationConfirmation';
 import { createAcceptedObservationBinding, renewObservationLease } from '../utils/acceptedObservation';
 import { createVideoReadinessCheckpoint, VideoControlReadinessError } from '../utils/videoControlReadiness';
 import type { VideoControlReadinessResult, VideoPageReadinessStage } from '../utils/videoControlReadiness';
@@ -595,7 +595,13 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             break;
           }
           if (turn.state === 'unknown') {
-            if (++misses >= 10) throw new Error('未能唯一关联原提示词、平台回执及视频');
+            // 参数卡有时独立渲染在消息气泡外。仅在同一受理会话、原参数卡仍可见时延续等待。
+            const waiting = stage === 'waiting_generation_confirmation' && binding?.runId === runId &&
+              samePendingConfirmation(task.runtime?.generationConfirmation, await inspectGenerationConfirmation(webview));
+            if (!stillOwned() || observationController.signal.aborted) return;
+            if (!isSameDoubaoConversation(webview.getURL(),conversationUrl)) throw new Error('原会话已改变');
+            if (waiting) misses = 0;
+            else if (++misses >= 10) throw new Error('未能唯一关联原提示词、平台回执及视频');
           } else {
             misses = 0;
             const next = turn.state === 'confirmation' ? 'waiting_generation_confirmation' : 'generating';
@@ -624,7 +630,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           return;
         }
         await useTaskStore.getState().completeAutomation(taskId, accountId, outputs[0], outputs, stored);
-        if (!submissionReconcileUsageRef.current.has(runId)) {
+        if (!task.runtime?.estimatedQuotaUnits && !submissionReconcileUsageRef.current.has(runId)) {
           submissionReconcileUsageRef.current.add(runId);
           await useAccountStore.getState().recordSeedanceUsage(accountId, getVideoQuotaUsageUnits(task.videoConfig?.duration));
         }
@@ -1644,6 +1650,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             stageStartedAt: markedAt,
             lastHeartbeatAt: markedAt,
             submittedAt: markedAt,
+            ...(freeOnly ? { estimatedQuotaUnits: getVideoQuotaUsageUnits(videoConfig?.duration) } : {}),
           },
         });
         const persistedRuntime = useTaskStore.getState().tasks.find((item) => item.id === taskId)?.runtime;
@@ -1780,6 +1787,17 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           await requireFreeFast(webview, videoConfig);
         }
         submissionMarkedAt = await markSubmissionIntent('submitting', '正在发送...');
+        if (freeOnly) {
+          const units = getVideoQuotaUsageUnits(videoConfig?.duration);
+          const reserved = await window.electronAPI.accounts.updateSeedanceQuota(accountId, 'reserve', units).catch((): null => null);
+          const updatedAccount = reserved?.account;
+          if (!reserved?.success || updatedAccount?.id !== accountId || !updatedAccount.seedanceQuota) {
+            throw new FreeFastPause('local_quota_unavailable');
+          }
+          useAccountStore.setState(state => ({
+            accounts: state.accounts.map(item => item.id === accountId ? updatedAccount : item),
+          }));
+        }
       } else {
         await updateTaskRuntime(taskId, {
           status: 'executing',
@@ -1801,6 +1819,9 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         try {
           if (mode === 'video') await requireMode('video', true);
           if (freeOnly) await requireFreeFast(webview, videoConfig);
+          if (controller.signal.aborted || useTaskStore.getState().tasks.find(t => t.id === taskId)?.runtime?.runId !== expectedRunId) {
+            throw new SubmissionSafetyPauseError('运行已变化，未发送');
+          }
           submitted = await Promise.race([
             submitPromptWithNativeClick(webview),
             new Promise<boolean>((_, rej) => setTimeout(() => rej(new Error('提交超时')), 10000)),
@@ -2057,7 +2078,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (controller.signal.aborted) {
         throw new DOMException('任务已取消', 'AbortError');
       }
-      if (mode === 'video') {
+      if (mode === 'video' && !freeOnly) {
         const usageUnits = getVideoQuotaUsageUnits(videoConfig?.duration);
         await useAccountStore.getState().recordSeedanceUsage(accountId, usageUnits);
       }
@@ -2066,7 +2087,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       await completeAutomation(taskId, accountId, imageUrls[0] || '', imageUrls);
     } catch (err: any) {
       if (err instanceof FreeFastPause) {
-        // 在提交意图之前暂停；重启时保留原因，不进入等待登录的恢复逻辑。
+        // 页面检查或本地记账失败，保留原运行和暂停原因。
         await pauseAutomation(taskId, accountId, err.message, { status: 'paused', code: err.code });
         return;
       }
@@ -2090,7 +2111,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         : classifyTaskError(errorMessage);
       // 限制类失败（会员/额度/真人脸/内容审核）不扣减 Seedance 额度，
       // 也不应继续等待视频产物。recordSeedanceUsage 仅在成功路径调用。
-      if (mode === 'video' && isRestrictionFailure(errorInfo.code)) {
+      if (mode === 'video' && !freeOnly && isRestrictionFailure(errorInfo.code)) {
         console.warn(`[Automation:${accountId}] 检测到限制类失败(${errorInfo.code})，不扣减额度`);
       }
       const quotaExhausted = mode === 'video' && errorInfo.code === 'quota_exhausted';
@@ -2132,7 +2153,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       } else {
         setAccountAutomationState(accountId, 'failed', errorMessage, 'failed');
         await failAutomation(taskId, accountId, errorMessage, errorInfo);
-        if (quotaExhausted && !useTaskStore.getState().tasks.find(t => t.id === taskId)?.runtime?.submittedAt &&
+        if (!freeOnly && quotaExhausted && !useTaskStore.getState().tasks.find(t => t.id === taskId)?.runtime?.submittedAt &&
           useTaskStore.getState().tasks.find(t => t.id === taskId)?.source !== 'csv' && await retryTask(taskId)) {
           const state = useTaskStore.getState();
           const queuedTask = state.tasks.find((item) => item.id === taskId);

@@ -2,6 +2,16 @@ import type { SeedanceQuota } from '@doubao-studio/contracts';
 
 export const VIDEO_DAILY_UNITS = 6;
 
+/** 与渲染进程的估算表由同一组边界测试约束。 */
+export function estimateDoubaoUnits(duration: string | undefined): number {
+  return /^(4|5)s$/.test(duration ?? '') ? 1 : 2;
+}
+
+export function canReserveVideoUnits(quota: SeedanceQuota, units: number | undefined): boolean {
+  return !quota.exhausted && Number.isInteger(quota.usedUnits) && quota.usedUnits >= 0 &&
+    (units === 1 || units === 2) && quota.usedUnits + units <= VIDEO_DAILY_UNITS;
+}
+
 /** 本机时区自然日键；跨过本地 00:00 即进入新一日。 */
 export function localDateKey(now: Date = new Date()): string {
   const offset = now.getTimezoneOffset() * 60000;

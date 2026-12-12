@@ -9,7 +9,7 @@ import { readJSON, writeJSON } from '../utils/store';
 import { normalizeAccounts } from '../utils/persistenceNormalization';
 import { v4 as uuidv4 } from 'uuid';
 import { replaceIpcHandlers } from './lifecycle';
-import { applyVideoQuotaAction, localDateKey, VIDEO_DAILY_UNITS } from '../utils/videoQuota';
+import { applyVideoQuotaAction, canReserveVideoUnits, localDateKey, VIDEO_DAILY_UNITS } from '../utils/videoQuota';
 import type {
   Account,
   AccountAddParams,
@@ -466,7 +466,11 @@ export function registerAccountIPC(): () => void {
       if (account.platform === 'dola') return { success: false, error: 'Dola 额度以官方网页显示为准' };
       normalizeQuota(account);
       const updatedAt = new Date().toISOString();
-      account.seedanceQuota = applyVideoQuotaAction(account.seedanceQuota!, params.action, params.units, updatedAt);
+      // 同步完成读、检查与保存。余额被另一任务占用时禁止继续点击。
+      if (!account.seedanceQuota || (params.action === 'reserve' && !canReserveVideoUnits(account.seedanceQuota, params.units))) {
+        return { success: false, error: '本地预计额度不足，未预占' };
+      }
+      account.seedanceQuota = applyVideoQuotaAction(account.seedanceQuota, params.action === 'reserve' ? 'consume' : params.action, params.units, updatedAt);
       account.updatedAt = updatedAt;
       if (!saveAccounts(accounts)) {
         return { success: false, error: '账号数据写入失败，请检查磁盘空间和数据目录权限' };

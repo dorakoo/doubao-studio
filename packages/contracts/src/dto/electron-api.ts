@@ -117,7 +117,7 @@ export interface ElectronAPI {
     refresh: (id: string) => Promise<AccountOperationResult>;
     setStatus: (id: string, status: string) => Promise<{ success: boolean }>;
     setPinned: (id: string, pinned: boolean) => Promise<{ success: boolean }>;
-    updateSeedanceQuota: (id: string, action: 'consume' | 'exhausted', units?: number) => Promise<AccountResult>;
+    updateSeedanceQuota: (id: string, action: 'consume' | 'exhausted' | 'reserve', units?: number) => Promise<AccountResult>;
     updateHealth: (id: string, action: AccountHealthAction, errorCode?: string) => Promise<AccountResult>;
     setAvailability: (id: string, availability: AccountAvailability) => Promise<AccountResult>;
     updateScheduling: (id: string, updates: Partial<AccountScheduling>) => Promise<AccountResult>;

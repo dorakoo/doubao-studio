@@ -439,7 +439,7 @@ export const AccountList: React.FC = () => {
                       <div
                         className="text-2xs mt-0.5 truncate"
                         style={{ color: account.seedanceQuota.exhausted ? '#fb7185' : '#818cf8' }}
-                        title="每日 6 单位；每 5 秒视频消耗 1 单位"
+                        title="本地估算每天 6 点，4–5 秒 1 点，6–15 秒 2 点。其他设备的使用量未计入"
                       >
                         {account.seedanceQuota.exhausted
                           ? 'Seedance 今日额度已用尽'
