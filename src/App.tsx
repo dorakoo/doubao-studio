@@ -12,7 +12,7 @@ import { Sidebar } from './components/Sidebar';
 import BrowserPanel from './components/BrowserPanel';
 import { Toolbar } from './components/Toolbar';
 import { useAccountStore } from './store/useAccountStore';
-import { useTaskStore } from './store/useTaskStore';
+import { syncControlTasks, useTaskStore } from './store/useTaskStore';
 import { useProjectStore } from './store/useProjectStore';
 import { clampSidebarWidth } from './utils/resizeMath';
 import { millisecondsUntilNextLocalMidnight } from './utils/dailyReset';
@@ -85,22 +85,15 @@ const App: React.FC = () => {
 
   // 本机控制面只通过稳定 ID 调用现有调度边界；不暴露 DOM/webview/页面会话。
   useEffect(() => {
+    const unsubscribeTasks = window.electronAPI.tasks.onChanged((ids, schedule) => {
+      void syncControlTasks(ids, schedule).catch(() => useTaskStore.setState({ error: '本机任务同步失败，请重新核对批次' }));
+    });
     const unsubscribe = window.electronAPI.control.onCommand(async (command) => {
       const response = await handleControlCommand(command, {
-        readTasks: async () => {
-          const persisted = await window.electronAPI.tasks.list();
-          const requested = persisted.find((task) => task.id === command.taskId);
-          if (requested) {
-            // 本机指派由 Main 落盘。执行前把该任务的最新指派投影到调度器。
-            useTaskStore.setState((state) => {
-              if (Object.values(state.executingTasks).includes(requested.id)) return state;
-              const tasks = state.tasks.some((task) => task.id === requested.id)
-                ? state.tasks.map((task) => task.id === requested.id ? requested : task)
-                : [...state.tasks, requested];
-              return { tasks };
-            });
-          }
-          return persisted;
+        readTasks: () => syncControlTasks([command.taskId], false),
+        reconcile: (taskId, runId) => {
+          const signal = new CustomEvent('reconcile-task-submission', { cancelable: true, detail: { taskId, runId } });
+          return !window.dispatchEvent(signal);
         },
         start: (taskId) => useTaskStore.getState().startAutomation(taskId),
         retry: (taskId) => useTaskStore.getState().retryTask(taskId),
@@ -130,6 +123,7 @@ const App: React.FC = () => {
     const readinessInterval = setInterval(announceReady, 250);
     const readinessStop = setTimeout(() => clearInterval(readinessInterval), 5_000);
     return () => {
+      unsubscribeTasks();
       unsubscribe();
       clearInterval(readinessInterval);
       clearTimeout(readinessStop);

@@ -498,6 +498,7 @@ function normalizeRuntime(raw: unknown, taskMode: GenerationMode, now: string): 
       elapsedMs: asNonNegativeNumber(r.controlReadiness.elapsedMs, 0),
       stableSamples: asNonNegativeNumber(r.controlReadiness.stableSamples, 0) || undefined,
       recoveryAttempts: asNonNegativeNumber(r.controlReadiness.recoveryAttempts, 0) || undefined,
+      entryTrace: asNonEmptyString(r.controlReadiness.entryTrace)?.slice(0,96),
       pageStructureVersion: asNonEmptyString(r.controlReadiness.pageStructureVersion)?.slice(0, 96),
       missingControl: optionalOneOf(r.controlReadiness.missingControl, ['account_page', 'conversation_editor', 'video_entry', 'model_control', 'aspect_ratio_control', 'duration_control', 'asset_upload', 'prompt_editor', 'send_control']) as NonNullable<TaskRunSnapshot['controlReadiness']>['missingControl'],
       modelVisibleAtMs: asNonNegativeNumber(r.controlReadiness.modelVisibleAtMs, 0) || undefined,

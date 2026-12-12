@@ -82,7 +82,7 @@ export class VideoControlReadinessError extends Error {
       stable_readback: 'video_stable_readback_not_ready', final_readback: 'video_final_readback_not_ready',
     };
     const code = codeByStage[normalizedStage] ?? `video_${normalizedStage}_not_ready`;
-    super(`${code}: ${normalizedStage} 未在有界等待内就绪（${diagnostic.elapsedMs}ms/${diagnostic.attempts}次），已在提交前停止`);
+    super(`${code}: ${diagnostic.pageStructureVersion?.startsWith('composer:') ? diagnostic.pageStructureVersion : normalizedStage} 未在有界等待内就绪（${diagnostic.elapsedMs}ms/${diagnostic.attempts}次），已在提交前停止`);
     this.name = 'VideoControlReadinessError';
     this.code = code;
     this.diagnostic = {

@@ -4,6 +4,8 @@ import type { AddressInfo } from 'net';
 import type { Account, Project, Task, TaskArtifact } from '@doubao-studio/contracts';
 import type { ControlCommandResult, ControlTaskAction } from './controlTypes';
 
+import type { CsvBatches } from './CsvBatches';
+
 const API_VERSION = 'v1';
 const UNBATCHED = '_unbatched';
 const MAX_BODY_BYTES = 16 * 1024;
@@ -12,6 +14,8 @@ const SAFE_ID = /^[A-Za-z0-9._:-]{1,160}$/;
 export interface LocalControlDependencies {
   token: string;
   expiresAtMs: number;
+  batches?: CsvBatches;
+  changed?: (ids: string[], schedule: boolean) => void;
   listProjects: () => Project[];
   listTasks: () => Task[];
   listAccounts: () => Account[];
@@ -19,6 +23,7 @@ export interface LocalControlDependencies {
   dispatch: (command: {
     requestId: string;
     action: ControlTaskAction;
+    runId?: string;
     projectId: string;
     batchId: string;
     taskId: string;
@@ -90,9 +95,13 @@ function sanitizeTask(task: Task): Record<string, unknown> {
     status: task.status,
     mode: task.mode,
     assignedAccountId: task.assignedAccountId,
+    executionIntent: task.executionIntent || 'hold',
+    runId: task.runtime?.runId,
     stage: task.runtime?.stage,
     attempt: task.runtime?.attempt,
     errorCode: task.errorInfo?.code,
+    entryTrace: /^composer:[a-z_]+:\d+(?::(?:entry|promo|trigger|option))*$/.test(task.runtime?.controlReadiness?.entryTrace || '')
+      ? task.runtime?.controlReadiness?.entryTrace : undefined,
     outputCount: task.outputs.length + (task.artifacts || []).filter((item) => item.localDownloadId).length,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
@@ -145,13 +154,13 @@ function sanitizeArtifact(artifact: TaskArtifact, task: Task, accounts: Account[
   };
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) throw new Error('BODY_TOO_LARGE');
+    if (size > limit) throw new Error('BODY_TOO_LARGE');
     chunks.push(buffer);
   }
   if (chunks.length === 0) return {};
@@ -290,6 +299,38 @@ export class LocalControlServer {
         send(res, 200, { ok: true, project: sanitizeProject(project, tasks) });
         return;
       }
+      const importing = parts.length === 5 && parts[3] === 'imports' && parts[4] === 'csv';
+      const arming = parts.length === 6 && parts[3] === 'batches' && SAFE_ID.test(parts[4]) && parts[5] === 'arm';
+      if (req.method === 'POST' && (importing || arming)) {
+        const batches = this.deps.batches;
+        if (project.archived || !batches || !this.deps.isRendererReady()) {
+          send(res, 409, { ok:false, code:project.archived ? 'PROJECT_ARCHIVED' : 'RENDERER_NOT_READY' });
+          return;
+        }
+        const body = await readJson(req, importing ? 1450000 : MAX_BODY_BYTES);
+        const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+        if (!SAFE_ID.test(requestId) || requestId.length < 8 || (arming && Object.keys(body).some(k => !['requestId','expectedCount'].includes(k)))) {
+          send(res, 400, {ok:false, code:'INVALID_REQUEST'});
+          return;
+        }
+        if (!this.deps.isRendererReady() || !this.deps.listProjects().some(p => p.id === projectId && !p.archived)) {
+          send(res,409,{ok:false,code:'TARGET_UNAVAILABLE'});
+          return;
+        }
+        if (importing && body.dryRun !== false) {
+          const result = batches.import(projectId,body);
+          send(res,result.ok ? 200 : 409,result);
+          return;
+        }
+        const fingerprint = createHash('sha256').update(JSON.stringify([parts, Object.entries(body).sort(([a],[b]) => a.localeCompare(b))])).digest('hex');
+        const completed = await this.executeIdempotent(requestId, fingerprint, async () => {
+          const result = importing ? batches.import(projectId,body) : batches.arm(projectId,parts[4],body);
+          if (result.ok) this.deps.changed?.((result.rows || []).map(r => String(r.taskId)), arming && !!result.armedCount);
+          return { fingerprint, status:result.ok ? 200 : 409, body:result };
+        });
+        send(res,completed.status,completed.body);
+        return;
+      }
       if (parts[3] !== 'batches') {
         send(res, 404, { ok: false, code: 'NOT_FOUND' });
         return;
@@ -386,6 +427,7 @@ export class LocalControlServer {
         const fingerprint = createHash('sha256').update(`assign\n${projectId}\n${batchId}\n${taskId}\n${accountId}`).digest('hex');
         const completed = await this.executeIdempotent(requestId, fingerprint, async () => {
           const result = await this.deps.assign({ projectId, batchId, taskId, accountId });
+          if (result.success) this.deps.changed?.([taskId], false);
           return {
             fingerprint,
             status: result.success ? 200 : result.code === 'ACCOUNT_NOT_FOUND' ? 404 : 409,
@@ -396,7 +438,7 @@ export class LocalControlServer {
         return;
       }
       const action = parts[7] as ControlTaskAction;
-      if (req.method !== 'POST' || parts.length !== 8 || !['start', 'pause', 'cancel', 'retry'].includes(action)) {
+      if (req.method !== 'POST' || parts.length !== 8 || !['start', 'pause', 'cancel', 'retry', 'reconcile'].includes(action)) {
         send(res, 404, { ok: false, code: 'NOT_FOUND' });
         return;
       }
@@ -406,8 +448,13 @@ export class LocalControlServer {
         send(res, 400, { ok: false, code: 'INVALID_REQUEST_ID' });
         return;
       }
-      const fingerprint = createHash('sha256').update(`${action}\n${projectId}\n${batchId}\n${taskId}`).digest('hex');
-      const completed = await this.executeIdempotent(requestId, fingerprint, () => this.deps.dispatch({ requestId, action, projectId, batchId, taskId }).then((result) => {
+      const runId = typeof body.runId === 'string' ? body.runId : undefined;
+      if (action === 'reconcile' && (!runId || !SAFE_ID.test(runId) || Object.keys(body).some(k => !['requestId','runId'].includes(k)))) {
+        send(res,400,{ok:false,code:'RUN_ID_REQUIRED'});
+        return;
+      }
+      const fingerprint = createHash('sha256').update(`${runId || ''}\n${action}\n${projectId}\n${batchId}\n${taskId}`).digest('hex');
+      const completed = await this.executeIdempotent(requestId, fingerprint, () => this.deps.dispatch({ requestId, action, projectId, batchId, taskId, ...(action === 'reconcile' ? { runId } : {}) }).then((result) => {
         const unavailable = result.code === 'RENDERER_UNAVAILABLE' || result.code === 'RENDERER_NOT_READY';
         const status = result.ok ? 202 : unavailable ? 503 : 409;
         return {

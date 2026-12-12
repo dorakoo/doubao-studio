@@ -14,7 +14,8 @@ const electronAPI = {
     onCommand: (handler: (command: {
       commandId: string;
       requestId: string;
-      action: 'start' | 'pause' | 'cancel' | 'retry';
+      runId?: string;
+      action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
       projectId: string;
       batchId: string;
       taskId: string;
@@ -77,9 +78,10 @@ const electronAPI = {
       taskId: string,
       status: string,
       result?: string,
-      outputs?: string[]
+      outputs?: string[],
+      expectedObservation?: { runId: string; accountId: string; conversationUrl: string }
     ): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('tasks:updateStatus', { taskId, status, result, outputs }),
+      ipcRenderer.invoke('tasks:updateStatus', { taskId, status, result, outputs, expectedObservation }),
     updateRuntime: (taskId: string, patch: {
       executionIntent?: TaskExecutionIntent;
       status?: string;
@@ -97,6 +99,13 @@ const electronAPI = {
       ipcRenderer.invoke('tasks:renewLock', { taskId, ownerId }),
     releaseLock: (taskId: string, ownerId: string): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('tasks:releaseLock', { taskId, ownerId }),
+    onChanged: (handler: (ids: string[], schedule: boolean) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, ids: string[], schedule: boolean): void => handler(ids, schedule);
+      ipcRenderer.on('tasks:changed', listener);
+      return () => ipcRenderer.removeListener('tasks:changed', listener);
+    },
+    armBatch: (projectId: string, batchId: string, count: number, preview: boolean): ReturnType<ElectronAPI['tasks']['armBatch']> =>
+      ipcRenderer.invoke('tasks:armBatch', projectId, batchId, count, preview),
     importCsv: (projectId?: string, filePath?: string): Promise<any> =>
       ipcRenderer.invoke('tasks:importCsv', { projectId, filePath }),
     getPathForDroppedFile: (file: unknown): string => webUtils.getPathForFile(file as File),

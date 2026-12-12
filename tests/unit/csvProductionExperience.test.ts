@@ -92,9 +92,9 @@ describe('下载电脑版推广弹窗白名单清障', () => {
     expect(chooseDesktopDownloadPromotionAction(['确认授权', '拒绝'])).toBeNull();
   });
 
-  it('白名单弹窗使用原生单次点击并回读确认消失', async () => {
+  it('白名单弹窗点击后回读确认消失，全程不使用屏幕坐标', async () => {
     const snapshots = [
-      { present: true, position: '100,200', method: 'snooze' },
+      { present: true, clicked: true, method: 'snooze' },
       { present: false },
     ];
     const events: unknown[] = [];
@@ -105,12 +105,12 @@ describe('下载电脑版推广弹窗白名单清障', () => {
       sendInputEvent: (event: unknown) => { events.push(event); },
     } as Parameters<typeof dismissKnownDesktopDownloadPromotion>[0];
     expect(await dismissKnownDesktopDownloadPromotion(webview)).toBe('dismissed');
-    expect(events).toHaveLength(3);
+    expect(events).toHaveLength(0);
   });
 
   it.each([
     ['下载电脑版 新用户领 30 天订阅权益', 'dismissed', 1],
-    ['素材授权确认', 'none', 0],
+    ['素材授权确认', 'failed', 0],
   ])('只有新版推广的指定关闭按钮可用（%s）', async (title, expected, clicks) => {
     let closed = 0;
     const bounds = (): { width: number; height: number } => ({ width: 50, height: 30 });
@@ -204,27 +204,21 @@ describe('豆包图片入口回读', () => {
     let now = 0;
     const bounds = (): { left: number; top: number; width: number; height: number } =>
       ({ left: 300, top: 350, width: 70, height: 35 });
-    class FakeMouseEvent {
-      constructor(readonly type: string) {}
-    }
-    const entry = {
-      innerText: label, tagName: 'BUTTON', getBoundingClientRect: bounds, closest: () => ({}),
-      dispatchEvent: (event: FakeMouseEvent) => {
-        if (event.type === 'click') {
-          clicks += 1;
-          if (mounted) active = label;
-        }
-      },
-    };
+    const element = { getBoundingClientRect: bounds, closest: () => null, contains: () => true,
+      getAttribute: () => null, hasAttribute: () => false };
+    const entry = { ...element, innerText: label, click: () => {
+      clicks += 1;
+      if (mounted) active = label;
+    } };
+    const root = { ...element, querySelectorAll: (selector: string) => selector.includes('[aria-selected')
+      ? [{ ...element, innerText: active }] : [entry] };
     const webview = {
       executeJavaScript: async (code: string) => runInNewContext(code, {
         document: {
-          querySelector: () => null,
-          querySelectorAll: (selector: string) => selector.includes('[aria-selected') ?
-            [{ innerText: active, getBoundingClientRect: bounds }] : [entry],
+          elementFromPoint: () => entry,
+          querySelectorAll: (selector: string) => selector === '#input-engine-container' ? [root] : [],
         },
         window: { innerHeight: 900, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
-        MouseEvent: FakeMouseEvent,
         Date: { now: () => now },
         setTimeout: (callback: () => void, ms: number) => { now += ms; callback(); },
       }),

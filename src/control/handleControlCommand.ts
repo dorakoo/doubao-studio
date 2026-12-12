@@ -1,10 +1,13 @@
+import { resolveTaskConversationTarget } from '../utils/taskConversationLocator';
+import { requiresSubmissionReconciliation } from '../utils/realSendStateMachine';
 import type { Task, TaskStatus } from '../types';
 import { DOLA_VIDEO_SCOPE } from '../utils/dolaManual';
 
 export interface RendererControlCommand {
   commandId: string;
   requestId: string;
-  action: 'start' | 'pause' | 'cancel' | 'retry';
+  runId?: string;
+  action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
   projectId: string;
   batchId: string;
   taskId: string;
@@ -18,6 +21,7 @@ export interface RendererControlResult {
 }
 
 export interface RendererControlDependencies {
+  reconcile?: (taskId: string, runId: string) => boolean;
   readTasks: () => Promise<Task[]>;
   start: (taskId: string) => Promise<boolean>;
   retry: (taskId: string) => Promise<boolean>;
@@ -45,6 +49,19 @@ export function classifyControlRejection(message: string | null): string {
   return 'ACTION_REJECTED';
 }
 
+function startObservation(command: RendererControlCommand, task: Task, deps: RendererControlDependencies): RendererControlResult {
+  const run = task.runtime;
+  if (!run || !command.runId || run.runId !== command.runId) return result(command.commandId,false,'RUN_MISMATCH');
+  if (task.status === 'done') return result(command.commandId,true,'ALREADY_COMPLETED');
+  const binding = run.acceptanceObservation;
+  const accountId = task.assignedAccountId;
+  if (task.mode !== 'video' || !accountId || !requiresSubmissionReconciliation(task) ||
+      !binding || binding.accountId !== accountId || binding.expectedArtifact.runId !== command.runId ||
+      !resolveTaskConversationTarget(task).ok) return result(command.commandId,false,'MANUAL_REVIEW_REQUIRED');
+  const accepted = !!deps.reconcile?.(task.id,command.runId);
+  return result(command.commandId,accepted,accepted ? 'OBSERVING' : 'OBSERVATION_UNAVAILABLE',accepted);
+}
+
 export async function handleControlCommand(
   command: RendererControlCommand,
   deps: RendererControlDependencies,
@@ -59,7 +76,9 @@ export async function handleControlCommand(
       return result(command.commandId, false, 'BATCH_TASK_MISMATCH');
     }
 
+    if (command.action === 'reconcile') return startObservation(command,task,deps);
     if (command.action === 'start') {
+      if (requiresSubmissionReconciliation(task) || task.runtime?.submittedAt) return result(command.commandId,false,'MANUAL_REVIEW_REQUIRED');
       const ok = await deps.start(task.id);
       return result(command.commandId, ok, ok ? 'START_ACCEPTED' : classifyControlRejection(deps.getLastError()), ok);
     }

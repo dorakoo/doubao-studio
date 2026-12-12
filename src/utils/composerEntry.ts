@@ -1,0 +1,136 @@
+/** 只在当前 Webview 内执行。所有点击均在同一轮事件循环内校验归属和命中点。 */
+export const popupProbe = String.raw`
+function inspectPopup(dismiss) {
+  const norm = v => String(v || '').replace(/\s+/g, ' ').trim();
+  const visible = el => {
+    const r = el.getBoundingClientRect(), s = window.getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' &&
+      s.display !== 'none' && s.opacity !== '0' && !el.closest?.('[hidden],[inert],[aria-hidden="true"]');
+  };
+  const dialogs = [...document.querySelectorAll('[role="dialog"],dialog,[aria-modal="true"],[role="alertdialog"],[class*="modal-content"],[class*="modal-wrapper"]')].filter(visible);
+  for (const title of document.querySelectorAll('h1,h2,h3,div,span')) {
+    if (!visible(title) || !/^下载电脑版(?:\s*使用完整功能)?$/.test(norm(title.innerText))) continue;
+    for (let p = title; p && p !== document.body; p = p.parentElement) {
+      if (window.getComputedStyle(p).position === 'fixed' && norm(p.innerText).includes('使用完整功能')) {
+        if (!dialogs.some(d => d.contains(p) || p.contains(d))) dialogs.push(p);
+        break;
+      }
+    }
+  }
+  const roots = dialogs.filter(d => !dialogs.some(other => d !== other && d.contains(other)));
+  if (!roots.length) return { present:false };
+  const blocked = { present:true, blocked:true };
+  if (roots.length !== 1) return blocked;
+  const root = roots[0], text = norm(root.innerText);
+  const modern = [...root.querySelectorAll('h1,h2,h3,[role="heading"]')].some(h =>
+    visible(h) && /^下载电脑版\s*新用户领\s*30\s*天订阅权益$/.test(norm(h.innerText)));
+  const classic = /下载电脑版/.test(text) && /使用完整功能/.test(text) &&
+    [...root.querySelectorAll('h1,h2,h3,div,span')].some(h => visible(h) && /^下载电脑版(?:\s*使用完整功能)?$/.test(norm(h.innerText)));
+  if ((!modern && !classic) || /授权|验证|登录|支付|付费|扣费|积分|额度|确认生成|确认购买|升级会员|订购|充值|¥|￥/.test(text)) return blocked;
+  const buttons = [...root.querySelectorAll(modern ? 'button' : 'button,[role="button"],[aria-label],div,span')].filter(el =>
+    visible(el) && !el.disabled && !el.closest?.('a,[aria-disabled="true"]'));
+  const label = el => norm(el.getAttribute('aria-label') || el.innerText || el.getAttribute('title'));
+  const snooze = buttons.filter(el => label(el) === '下次提醒我' && !buttons.some(other => other !== el && other.contains(el) && label(other) === '下次提醒我'));
+  const targets = snooze.length ? snooze : buttons.filter(el => /^关闭(弹窗)?$/.test(label(el)));
+  if (targets.length !== 1) return blocked;
+  const target = targets[0], r = target.getBoundingClientRect();
+  const owner = target.closest?.('button,[role="button"]');
+  if (owner && owner !== target && label(owner) !== label(target)) return blocked;
+  if (document.elementFromPoint && !target.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))) return blocked;
+  if (dismiss) target.click();
+  return {present:true, clicked:dismiss, method:snooze.length ? 'snooze' : 'close-labelled'};
+}`;
+
+export interface EntryReport {
+  ok: boolean;
+  reason: string;
+  attempts: number;
+  candidates: number;
+  clicks: string[];
+}
+
+export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): string {
+  return String.raw`(async function(){
+    ${popupProbe}
+    const video = ${mode === 'video'}, verifyOnly = ${verifyOnly};
+    const labels = video ? ['视频生成'] : ['图片生成','图像生成'];
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const clicks = [];
+    let attempts = 0, candidates = 0, trigger, root, firstUrl = window.location?.href;
+    const report = (ok,reason) => ({ok,reason,attempts,candidates,clicks});
+    const visible = e => {
+      const r = e.getBoundingClientRect(), s = window.getComputedStyle(e);
+      return r.width>0 && r.height>0 && s.display!=='none' && s.visibility!=='hidden' && s.opacity!=='0' &&
+        !e.disabled && !e.closest('[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"],aside,article,[role="log"],[data-testid*="suggest"],[data-testid*="message-item"]');
+    };
+    const all = (scope,sel) => [...scope.querySelectorAll(sel)].filter(visible);
+    const exact = e => labels.includes((e.getAttribute('aria-label') || e.innerText || '').trim());
+    const hit = e => {
+      const r = e.getBoundingClientRect();
+      return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    };
+    const unchanged = () => window.location?.href === firstUrl &&
+      ![...document.querySelectorAll('[data-testid="send_message"],[data-testid="receive_message"],[data-message-role="user"],[data-role="user"]')]
+        .some(e => e.getClientRects().length && !e.closest('aside,[aria-hidden="true"]'));
+    const choose = (e,kind) => {
+      if (!unchanged() || !hit(e)) return false;
+      clicks.push(kind);
+      e.click();
+      return true;
+    };
+    let end = Date.now() + (verifyOnly ? 1000 : 15000);
+    let state = 'entry', waitingPopup = 0;
+    do {
+      attempts++;
+      if (video && !unchanged()) return report(false,'conversation_changed');
+      const popup = inspectPopup(!waitingPopup);
+      if (popup.present) {
+        if (popup.blocked) return report(false,'unknown_dialog');
+        if (popup.clicked) { clicks.push('promo'); waitingPopup = Date.now() + 1500; }
+        if (Date.now() >= waitingPopup) return report(false,'promo_stuck');
+        await sleep(150);
+        continue;
+      }
+      waitingPopup = 0;
+      const roots = all(document,'#input-engine-container').filter(el =>
+        all(el,'textarea,[contenteditable="true"],[role="textbox"]').some(e => !e.readOnly && hit(e)));
+      if (roots.length > 1) return report(false,'ambiguous_composer');
+      root = roots[0];
+      if (!root) { await sleep(200); continue; }
+      const active = all(root,'[data-testid="chat_input_action_mode"],[aria-selected="true"],[aria-pressed="true"],[data-valid-btn="mode-select-action-btn"]').some(exact);
+      const ready = active && (!video || (all(root,'[data-input-engine-actionbar-control-key="video-model"]').length === 1 &&
+        all(root,'[data-creation-params-panel-id]').length === 1));
+      if (ready) return report(true,'ready');
+      if (verifyOnly || active) { state = 'controls'; await sleep(200); continue; }
+      if (state === 'entry') {
+        const entries = all(root,'button,[role="button"],[role="tab"]').filter(e => exact(e) &&
+          !e.closest('[role="menu"],[role="listbox"],[class*="suggest"],[class*="recommend"]'));
+        const triggers = all(root,'[data-valid-btn="mode-select-action-btn"]');
+        const options = entries.length ? entries : triggers;
+        candidates = options.length;
+        if (candidates > 1) return report(false,'ambiguous_entry');
+        if (candidates === 1) {
+          trigger = options[0];
+          const menu = !entries.length || trigger.hasAttribute('aria-haspopup');
+          if (!choose(trigger,menu ? 'trigger' : 'entry')) return report(false,'entry_covered');
+          state = menu ? 'menu' : 'controls';
+          end = Date.now() + (menu ? 5000 : 15000);
+        }
+      } else if (state === 'menu' || (state === 'controls' && trigger?.getAttribute('aria-expanded') === 'true')) {
+        const id = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns');
+        const menus = id ? [document.getElementById(id)].filter(e => e && visible(e)) :
+          all(root,'[role="menu"],[role="listbox"]').filter(e => trigger.id && e.getAttribute('aria-labelledby') === trigger.id);
+        const options = menus.flatMap(m => all(m,'[role="menuitem"],[role="option"],button')).filter(e => e !== trigger && exact(e));
+        if (options.length > 1) return report(false,'ambiguous_menu');
+        if (options.length) {
+          if (!choose(options[0],'option')) return report(false,'menu_covered');
+          trigger = null;
+          state = 'controls';
+          end = Date.now()+15000;
+        }
+      }
+      await sleep(200);
+    } while (Date.now() < end);
+    return report(false,waitingPopup ? 'promo_stuck' : state + '_missing');
+  })()`;
+}

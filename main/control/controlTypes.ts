@@ -1,8 +1,9 @@
-export type ControlTaskAction = 'start' | 'pause' | 'cancel' | 'retry';
+export type ControlTaskAction = 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
 
 export interface ControlTaskCommand {
   commandId: string;
   requestId: string;
+  runId?: string;
   action: ControlTaskAction;
   projectId: string;
   batchId: string;

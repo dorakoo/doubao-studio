@@ -125,6 +125,6 @@ describe('accepted observation pipeline 接线契约', () => {
     expect(store).toContain('if (accountHasObservation) continue;');
     expect(store).toContain('const resumableObservations = tasks.filter((task) => shouldResumeAcceptedObservation(task)');
     expect(store).toContain('!resumingIds.has(task.id)');
-    expect(panel).toMatch(/acceptedObservationActive\s*\? \{ status: 'manual_submission_observing'/);
+    expect(panel).toMatch(/acceptedObservationActive && !confirmationPaused\s*\? \{ status: 'manual_submission_observing'/);
   });
 });

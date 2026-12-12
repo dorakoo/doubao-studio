@@ -67,6 +67,7 @@ export interface TaskRecordDolaResultParams {
 }
 
 export interface TaskUpdateStatusParams {
+  expectedObservation?: { runId: string; accountId: string; conversationUrl: string };
   taskId: string;
   status: TaskStatus;
   result?: string;

@@ -16,6 +16,7 @@ import * as path from 'path';
 import { listAccountsForLocalControl, registerAccountIPC } from './ipc/accounts';
 import {
   assignTaskForLocalControl,
+  csvBatches,
   downloadArtifactForLocalControl,
   listTasksForLocalControl,
   registerTaskIPC,
@@ -108,6 +109,8 @@ async function startLocalControl(requestedPort: number | null): Promise<void> {
     token,
     expiresAtMs,
     listProjects: loadProjects,
+    batches: csvBatches(),
+    changed: (ids, schedule) => mainWindow?.webContents.send('tasks:changed', ids, schedule),
     listTasks: listTasksForLocalControl,
     listAccounts: listAccountsForLocalControl,
     isRendererReady: () => broker.isReady(),

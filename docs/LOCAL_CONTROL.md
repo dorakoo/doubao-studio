@@ -1,5 +1,15 @@
 # 本机受控自动化接口
 
+**2.3.9 批量验收候选** 在下述 2.3.8 协议上新增在线 CSV、按批启动和原会话观察。正式安装版 2.3.8 未包含这些端点。详见 [候选操作、验收与回滚](BATCH_HANDOFF_20261212.md)。
+
+| 方法 | 相对项目路径 | 请求与返回 |
+| --- | --- | --- |
+| POST | `/v1/projects/{projectId}/imports/csv` | `requestId, csvBase64, contentSha256, dryRun`。默认仅校验，显式 false 才写入，执行意图必须为 hold |
+| POST | `/v1/projects/{projectId}/batches/{batchId}/arm` | `requestId, expectedCount`。仅放行首次执行且预检通过的待启动 CSV 行 |
+| POST | `/v1/projects/{projectId}/batches/{batchId}/tasks/{taskId}/reconcile` | `requestId, runId`。只观察已绑定原会话的豆包视频任务，202 只说明观察请求已接收，继续 GET 核对结果 |
+
+查询任务新增 `executionIntent`、`runId` 和可选的 `entryTrace`。三项写操作沿用回环鉴权，未开放远程文件读取或网页脚本接口。
+
 豆包工作室 **2.3.8** 的受控接口用于让本机 Agent 可靠控制**正在运行的正式实例**。它按项目、批次和任务 ID 定位，不依赖截图坐标、DOM 序号或跨会话元素编号。2.3.5 修复首次就绪竞态；2.3.6 确保后台账号 Webview 预热不会撤销主 Renderer 的控制桥就绪状态；2.3.7 增加视频页面分阶段就绪与受理后持久化观察；**2.3.8** 将执行意图与指派彻底分离，并补齐脱敏账号查询、只指派、产物查询与按稳定 artifact ID 的单产物下载。
 
 | 入口 | 用途 | 是否可用于正式任务 | 生命周期 |

@@ -175,6 +175,7 @@ export interface TaskRunSnapshot {
     stableSamples?: number;
     recoveryAttempts?: number;
     pageStructureVersion?: string;
+    entryTrace?: string;
     missingControl?: 'account_page' | 'conversation_editor' | 'video_entry' | 'model_control' | 'aspect_ratio_control' | 'duration_control' | 'asset_upload' | 'prompt_editor' | 'send_control';
     modelVisibleAtMs?: number;
     aspectRatioVisibleAtMs?: number;
@@ -331,6 +332,9 @@ export interface Task {
   runHistory?: TaskRunRecord[];
   lock?: TaskLock;
   batchId?: string;
+  /** 与本批任务原子落盘，不记录 CSV 原文。 */
+  csvReceipt?: { requestId: string; digest: string; fingerprint: string; row: number; count: number; assignment: string | null; reason: string };
+  armReceipts?: Array<{ requestId: string; count: number; reason: string }>;
   source?: 'manual' | 'csv' | 'workflow';
   dependsOnTaskIds?: string[];
   dependencyPolicy?: DependencyPolicy;

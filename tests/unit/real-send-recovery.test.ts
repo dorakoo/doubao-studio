@@ -353,7 +353,7 @@ describe('P0-2/P0-3 发送与完成纪律（源码断言）', () => {
       panelSource.indexOf('const handleSubmissionReconcile'),
       panelSource.indexOf("window.addEventListener('reconcile-task-submission'"),
     );
-    expect(reconcileBody).toContain('resolveVideoArtifact');
+    expect(reconcileBody).toContain('observeBoundTurn');
     expect(reconcileBody).not.toContain('manualResolveVideoArtifact');
     expect(reconcileBody).not.toContain('submitPrompt');
     expect(reconcileBody).not.toContain('injectPrompt');

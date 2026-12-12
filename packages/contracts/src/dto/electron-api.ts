@@ -85,7 +85,8 @@ export interface ElectronAPI {
     onCommand: (handler: (command: {
       commandId: string;
       requestId: string;
-      action: 'start' | 'pause' | 'cancel' | 'retry';
+      runId?: string;
+      action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
       projectId: string;
       batchId: string;
       taskId: string;
@@ -145,7 +146,8 @@ export interface ElectronAPI {
       taskId: string,
       status: string,
       result?: string,
-      outputs?: string[]
+      outputs?: string[],
+      expectedObservation?: { runId: string; accountId: string; conversationUrl: string }
     ) => Promise<TaskOperationResult>;
     updateRuntime: (taskId: string, patch: {
       status?: TaskStatus;
@@ -159,6 +161,11 @@ export interface ElectronAPI {
     acquireLock: (taskId: string, ownerId: string) => Promise<TaskResult>;
     renewLock: (taskId: string, ownerId: string) => Promise<TaskResult>;
     releaseLock: (taskId: string, ownerId: string) => Promise<TaskOperationResult>;
+    onChanged: (handler: (ids: string[], schedule: boolean) => void) => () => void;
+    armBatch: (projectId: string, batchId: string, count: number, preview: boolean) => Promise<{
+      ok: boolean; code: string; armedCount?: number; eligibleCount?: number;
+      rows?: Array<{ row: number; reason: string; taskId: string }>;
+    }>;
     importCsv: (projectId?: string, filePath?: string) => Promise<CsvImportResult>;
     getPathForDroppedFile: (file: unknown) => string;
     update: (taskId: string, updates: TaskUpdateInput) => Promise<TaskResult>;

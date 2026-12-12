@@ -1201,3 +1201,21 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     ) || null;
   },
 }));
+
+/** 主进程写入后只同步对应 ID。执行中的快照由既有执行器维护。 */
+export async function syncControlTasks(ids: string[], schedule: boolean): Promise<Task[]> {
+  const persisted = await window.electronAPI.tasks.list();
+  const requested = new Set(ids);
+  useTaskStore.setState(state => {
+    const active = new Set(Object.values(state.executingTasks));
+    const fresh = new Map(persisted.filter(t => requested.has(t.id) && !active.has(t.id)).map(t => [t.id,t]));
+    const tasks = state.tasks.map(t => {
+      const next = fresh.get(t.id);
+      fresh.delete(t.id);
+      return next && next.updatedAt >= t.updatedAt ? next : t;
+    });
+    return { tasks: [...tasks, ...fresh.values()] };
+  });
+  if (schedule) await useTaskStore.getState().processQueue();
+  return persisted;
+}

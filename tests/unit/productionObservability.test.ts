@@ -103,8 +103,8 @@ describe('P0-3 人工提交只读观察边界', () => {
     expect(body).not.toContain('injectPrompt(');
     expect(body).not.toContain('submitPromptWithNativeClick(');
     expect(body).not.toContain('startNewConversation(');
-    expect(body).toContain('matchesSubmissionConversation');
-    expect(body).toContain('resolveVideoArtifact');
+    expect(body).toContain('isSameDoubaoConversation');
+    expect(body).toContain('observeBoundTurn');
   });
 
   it('观察超时进入 manual_review，不计入账号失败或自动冷却', () => {

@@ -31,7 +31,7 @@ import {
   getResultUrl,
   switchMode,
   waitForChatReady,
-  clickAITab,
+  inspectComposerEntry,
   configureVideoOptions,
   uploadReferenceImages,
   uploadReferenceAudio,
@@ -50,12 +50,12 @@ import {
   waitForSubmissionControlsStable,
   dismissKnownDesktopDownloadPromotion,
 } from '../utils/doubaoBridge';
+import { observeBoundTurn } from '../utils/turnObservation';
 import type { VideoArtifactResolution } from '../utils/videoArtifactResolver';
 import {
   canAttemptSubmission,
   classifySubmissionReadback,
   evaluateTerminal,
-  matchesSubmissionConversation,
   requiresSubmissionReconciliation,
   updateStableStreak,
   type SubmissionReadback,
@@ -494,7 +494,12 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
     const handleSubmissionReconcile = async (event: Event): Promise<void> => {
       const taskId = (event as CustomEvent<{ taskId: string }>).detail?.taskId;
-      if (!taskId || submissionReconcileRef.current.has(taskId)) return;
+      if (!taskId) return;
+      if (submissionReconcileRef.current.has(taskId)) {
+        const expected = (event as CustomEvent<{runId?: string}>).detail?.runId;
+        if (expected && useTaskStore.getState().tasks.some(t => t.id === taskId && t.runtime?.runId === expected)) event.preventDefault();
+        return;
+      }
       const task = useTaskStore.getState().tasks.find((item) => item.id === taskId);
       if (!requiresSubmissionReconciliation(task)) {
         message.warning('该任务没有需要核对的提交记录');
@@ -512,8 +517,21 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         return;
       }
 
+      const runId = task.runtime?.runId;
+      const requestedRun = (event as CustomEvent<{ runId?: string }>).detail?.runId;
+      const binding = task.runtime?.acceptanceObservation;
+      if (!runId || (requestedRun && requestedRun !== runId) || (binding && binding.accountId !== accountId) ||
+          task.status === 'done' || runningRef.current.has(accountId) || useTaskStore.getState().accountBusy[accountId] ||
+          [...submissionReconcileRef.current].some(id => useTaskStore.getState().tasks.find(t => t.id === id)?.assignedAccountId === accountId)) return;
+      event.preventDefault();
       submissionReconcileRef.current.add(taskId);
-      useAccountStore.getState().selectAccount(accountId);
+      const stillOwned = (): boolean => {
+        const current = useTaskStore.getState().tasks.find(t => t.id === taskId);
+        const target = resolveTaskConversationTarget(current);
+        return !!current && current.runtime?.runId === runId && current.assignedAccountId === accountId &&
+          !['done','cancelled','queued'].includes(current.status) && target.ok && target.url === conversationTarget.url;
+      };
+      if (!requestedRun) useAccountStore.getState().selectAccount(accountId);
       const webview = await waitForConversationNavigator(
         () => registryRef.current.get(accountId),
         { timeoutMs: 20_000, isReady: () => loadingMapRef.current.get(accountId) === false },
@@ -523,7 +541,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         message.error('账号页面未能在限定时间内就绪；任务保持原状态，未刷新、未重新发送');
         return;
       }
-      const navigation = await openTaskConversation(webview, conversationTarget.url, { refreshIfAlreadyOpen: true });
+      const navigation = await openTaskConversation(webview, conversationTarget.url, { refreshIfAlreadyOpen: false });
       if (!navigation.ok) {
         submissionReconcileRef.current.delete(taskId);
         message.error('无法安全打开任务绑定的原会话；任务保持原状态，未跳转到新会话');
@@ -537,9 +555,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         return;
       }
 
-      const isManualObservation = task.status === 'manual_submission_observing';
-      const observationController = isManualObservation ? new AbortController() : undefined;
-      if (observationController) abortControllersRef.current.set(taskId, observationController);
+      const observationController = new AbortController();
+      abortControllersRef.current.set(taskId, observationController);
       useTaskStore.getState().setAccountAutomationState(accountId, 'generating', '正在核对平台结果（不会重新发送）...');
       try {
         if (task.runtime?.acceptanceObservation?.outcome === 'observing') {
@@ -552,102 +569,69 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         }
         // 导航预检完成后只读取原会话；不注入、不点击发送、不创建新对话。
         const conversationUrl = conversationTarget.url;
-        let conversationMatched = false;
-        for (let attempt = 0; attempt < 40; attempt++) {
-          if (isSameDoubaoConversation(webview.getURL(), conversationUrl)) {
-            const conversationText = await getConversationText(webview);
-            if (matchesSubmissionConversation(task.prompt, conversationText)) {
-              conversationMatched = true;
-              break;
+        const deadline = Date.now() + 15 * 60_000;
+        let outputs: string[] = [];
+        let stage = task.status;
+        let misses = 0;
+        let renewAt = Date.now() + 30_000;
+        while (Date.now() < deadline) {
+          if (!stillOwned() || observationController.signal.aborted) return;
+          if (binding && Date.now() >= renewAt) {
+            const active = useTaskStore.getState().tasks.find(t => t.id === taskId)?.runtime?.acceptanceObservation;
+            if (!active || active.outcome !== 'observing') return;
+            const now = new Date().toISOString();
+            const ok = await useTaskStore.getState().updateTaskRuntime(taskId, {
+              runtime: {acceptanceObservation:renewObservationLease(active,now,60_000), lastHeartbeatAt:now},
+            });
+            if (!ok) throw new Error('原会话观察租约失效');
+            renewAt = Date.now() + 30_000;
+          }
+          if (!isSameDoubaoConversation(webview.getURL(),conversationUrl)) throw new Error('原会话已改变');
+          const turn = await observeBoundTurn(webview, task, conversationUrl);
+          if (!stillOwned()) return;
+          if (turn.state === 'completed' && turn.url) {
+            outputs = normalizeVideoUrls([turn.url]);
+            break;
+          }
+          if (turn.state === 'unknown') {
+            if (++misses >= 10) throw new Error('未能唯一关联原提示词、平台回执及视频');
+          } else {
+            misses = 0;
+            const next = turn.state === 'confirmation' ? 'waiting_generation_confirmation' : 'generating';
+            if (stage !== next) {
+              const text = next === 'generating' ? '已收到生成回执，正在观察原会话' : '请在原会话人工确认，工作室将继续只读跟踪';
+              const ok = await useTaskStore.getState().updateTaskRuntime(taskId, {
+                status: next, result: text,
+                errorInfo: next === 'generating' ? null : { code: 'generation_confirmation_required', message: text, recoverable: true, detectedAt: new Date().toISOString() },
+                runtime: { stage: next, message: text, lastHeartbeatAt: new Date().toISOString() },
+              });
+              if (!ok) throw new Error('观察状态写入失败');
+              stage = next;
             }
           }
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await new Promise(resolve => setTimeout(resolve, 3000));
         }
-        if (!conversationMatched) {
-          throw new Error('原对话未同时匹配任务提示词前缀与平台提交回执，无法安全绑定结果');
-        }
-        const confirmation = await inspectGenerationConfirmation(webview);
-        if (confirmation.state === 'present') {
-          const waitingMessage = '平台仍在等待视频生成参数确认；请人工确认后再次执行只读回读，系统不会代答或重发';
-          await useTaskStore.getState().updateTaskRuntime(taskId, {
-            status: 'waiting_generation_confirmation',
-            result: waitingMessage,
-            errorInfo: { code: 'generation_confirmation_required', message: waitingMessage, recoverable: true, detectedAt: confirmation.detectedAt },
-            runtime: {
-              stage: 'waiting_generation_confirmation',
-              message: waitingMessage,
-              lastHeartbeatAt: new Date().toISOString(),
-              generationConfirmation: {
-                detectedAt: confirmation.detectedAt,
-                marker: confirmation.marker || 'confirm_before_generation',
-                model: confirmation.model,
-                duration: confirmation.duration,
-                aspectRatio: confirmation.aspectRatio,
-              },
-            },
-          });
-          message.warning(waitingMessage);
-          return;
-        }
-        if (task.status === 'waiting_generation_confirmation') {
-          const latestConversationText = await getConversationText(webview);
-          const generationStartedAt = await getGenerationStartTime(webview);
-          const hasConfirmationReceipt = /视频生成已提交|正在生成|生成中|你的视频生成好了/.test(latestConversationText) || generationStartedAt > 0;
-          if (!hasConfirmationReceipt) {
-            const waitingMessage = '确认页已不可见，但尚未取得生成回执；任务继续等待，不会自动重发';
-            await useTaskStore.getState().updateTaskRuntime(taskId, {
-              status: 'waiting_generation_confirmation',
-              result: waitingMessage,
-              errorInfo: { code: 'generation_confirmation_required', message: waitingMessage, recoverable: true, detectedAt: new Date().toISOString() },
-              runtime: { stage: 'waiting_generation_confirmation', message: waitingMessage, lastHeartbeatAt: new Date().toISOString() },
-            });
-            message.warning(waitingMessage);
-            return;
-          }
-          await useTaskStore.getState().updateTaskRuntime(taskId, {
-            status: 'generating',
-            result: '已确认生成，正在只读等待原会话产物',
-            runtime: { stage: 'generating', message: '已确认生成，正在只读等待原会话产物', lastHeartbeatAt: new Date().toISOString() },
-          });
-        }
-        // 任务台账只要求绑定平台真实可播放产物；无水印授权属于手动下载能力，
-        // 不能把 without_watermark=false 误判为“视频没有生成”。
-        const resolution = await resolveVideoArtifact(webview, {
-          conversationUrl,
-          timeoutMs: task.status === 'waiting_generation_confirmation' || isManualObservation ? 15 * 60_000 : 45_000,
-          isManual: true,
-          signal: observationController?.signal,
+        if (!outputs.length) throw new Error('未取得唯一匹配的原会话产物，请人工核查');
+        if (!stillOwned() || !isSameDoubaoConversation(webview.getURL(),conversationUrl)) return;
+        const saved = await window.electronAPI.tasks.updateStatus(taskId, 'done', outputs[0], outputs, {
+          runId, accountId, conversationUrl: task.runtime?.conversationUrl || conversationUrl,
         });
-        const outputs = resolution.status === 'resolved' && resolution.url
-          ? normalizeVideoUrls([resolution.url])
-          : [];
-        if (outputs.length === 0) {
-          const pendingMessage = isManualObservation
-            ? `人工提交观察已到达本轮上限，仍未读取到唯一匹配产物；请人工复核（${formatResolutionMessage(resolution)}）`
-            : `平台已确认提交，暂未读取到产物；请稍后再次核对（${formatResolutionMessage(resolution)}）`;
-          await useTaskStore.getState().updateTaskRuntime(taskId, {
-            status: 'paused',
-            result: pendingMessage,
-            errorInfo: { code: isManualObservation ? 'manual_review_required' : 'submission_uncertain', message: pendingMessage, recoverable: true, detectedAt: new Date().toISOString() },
-            runtime: {
-              stage: 'paused', message: pendingMessage, lastHeartbeatAt: new Date().toISOString(),
-              manualObservation: isManualObservation && task.runtime?.manualObservation ? {
-                ...task.runtime.manualObservation, lastCheckedAt: new Date().toISOString(), outcome: 'manual_review',
-              } : task.runtime?.manualObservation,
-            },
-          });
-          message.warning(pendingMessage);
+        const stored = (await window.electronAPI.tasks.list()).find(item => item.id === taskId);
+        if (!saved.success || stored?.status !== 'done' || stored.runtime?.runId !== runId ||
+            !stored.artifacts?.some(a => a.runId === runId && a.url === outputs[0])) {
+          message.warning('原运行已变更或产物写入未确认，请核对台账');
           return;
         }
-        if (!submissionReconcileUsageRef.current.has(taskId)) {
-          submissionReconcileUsageRef.current.add(taskId);
+        await useTaskStore.getState().completeAutomation(taskId, accountId, outputs[0], outputs, stored);
+        if (!submissionReconcileUsageRef.current.has(runId)) {
+          submissionReconcileUsageRef.current.add(runId);
           await useAccountStore.getState().recordSeedanceUsage(accountId, getVideoQuotaUsageUnits(task.videoConfig?.duration));
         }
         await useAccountStore.getState().recordAccountOutcome(accountId, 'success');
-        await useTaskStore.getState().completeAutomation(taskId, accountId, outputs[0], outputs);
         message.success('平台产物核对成功，任务台账已恢复完成；未重新发送');
       } catch (error: unknown) {
-        const reason = error instanceof Error ? error.message : String(error);
+        if (!stillOwned()) return;
+        const reason = error instanceof Error ? error.message : '原会话读取失败';
         const isManualObservation = task?.status === 'manual_submission_observing';
         const pauseMessage = `核对未完成：${reason}；任务保持暂停，未重新发送`;
         await useTaskStore.getState().updateTaskRuntime(taskId, {
@@ -1256,7 +1240,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
   // 应用重启或页面重新挂载后，只沿已持久化的原会话恢复观察；不进入注入/发送流程。
   useEffect(() => {
     tasks.forEach((task) => {
-      if (task.status !== 'manual_submission_observing' ||
+      if (!['manual_submission_observing','waiting_generation_confirmation'].includes(task.status) ||
         (task.runtime?.acceptanceObservation?.outcome !== 'observing' && !getDolaObservationTarget(task)) ||
         !task.assignedAccountId || !registryRef.current.has(task.assignedAccountId) ||
         submissionReconcileRef.current.has(task.id)) return;
@@ -1345,6 +1329,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     let initializationLimit = 1;
     let videoReadinessStartedAt = Date.now();
     let videoReadinessRecoveryAttempts = 0;
+    let entryTrace = '';
     const persistVideoReadiness = async (
       stage: VideoPageReadinessStage,
       diagnostic?: VideoControlReadinessResult,
@@ -1360,6 +1345,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           controlReadiness: {
             ...current,
             ...checkpoint,
+            entryTrace: entryTrace || undefined,
             currentStage: stage,
             recoveryAttempts: videoReadinessRecoveryAttempts,
             pageStructureVersion: checkpoint.pageStructureVersion ?? current?.pageStructureVersion,
@@ -1370,17 +1356,36 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         },
       });
     };
+    const requireMode = async (target: 'image' | 'video', verifyOnly = false): Promise<void> => {
+      const start = Date.now();
+      const entry = await inspectComposerEntry(webview, target, verifyOnly);
+      const trace = ['composer', entry.reason, entry.candidates, ...entry.clicks].join(':').slice(0, 96);
+      if (!verifyOnly || !entry.ok) entryTrace = trace;
+      const diagnostic: VideoControlReadinessResult = {
+        ready: entry.ok, attempts: entry.attempts, elapsedMs: Date.now() - start, pageStructureVersion: trace,
+      };
+      if (!entry.ok) {
+        if (target === 'video' && ['unknown_dialog','promo_stuck','conversation_changed'].includes(entry.reason)) {
+          await persistVideoReadiness('video_entry', { ...diagnostic, failureStage:'video_entry', missingControl:'video_entry' });
+          throw new AccountAvailabilityPauseError('页面出现遮挡或进入了其他会话，已停止 · ' + entry.reason, entry.reason);
+        }
+        if (target === 'video') throw new VideoControlReadinessError('mode_entry', diagnostic);
+        throw new Error('图片模式入口未就绪，已在提交前停止');
+      }
+      if (!verifyOnly && target === 'video') await persistVideoReadiness('video_entry', diagnostic);
+    };
     const clearKnownPromotion = async (): Promise<void> => {
       const result = await dismissKnownDesktopDownloadPromotion(webview);
       if (result === 'failed') {
-        throw new Error('下载电脑版推广弹窗未能安全关闭，已在提交前停止');
+        throw new AccountAvailabilityPauseError('发现未知弹窗或推广仍在遮挡，请人工核查', 'dialog_blocked');
       }
       if (result === 'dismissed') await pause(350);
     };
     const materialAuthorizationNotificationKey = `material-authorization-${taskId}`;
     try {
       const settings = await window.electronAPI.settings.get();
-      autoConfirmMaterialAuthorization = settings.autoConfirmMaterialAuthorization === true;
+      autoConfirmMaterialAuthorization = settings.autoConfirmMaterialAuthorization === true &&
+        useTaskStore.getState().tasks.find(t => t.id === taskId)?.source !== 'csv';
       initializationLimit = Math.max(1, Math.min(3, Number(settings.initializationConcurrency) || 1));
       initializationLease = await initializationGate.acquire(taskId, { limit: initializationLimit, signal: controller.signal });
       await updateTaskRuntime(taskId, {
@@ -1471,17 +1476,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
         if (mode === 'image' || mode === 'video') {
           setAccountAutomationState(accountId, 'injecting', '点击' + modeLabel + 'Tab...', 'switching_mode');
           const modeEntryStartedAt = Date.now();
-          const switched = await clickAITab(webview, mode);
+          await requireMode(mode);
           modeEntryElapsedMs = Date.now() - modeEntryStartedAt;
-          if (!switched) {
-            if (mode === 'video') {
-              throw new VideoControlReadinessError('mode_entry', {
-                ready: false, failureStage: 'mode_entry', attempts: 1, elapsedMs: modeEntryElapsedMs,
-              });
-            }
-            throw new Error(`${modeLabel}模式入口未就绪，已在提交前停止`);
-          }
-          if (mode === 'video') await persistVideoReadiness('video_entry');
           await pause(1500); // 等待 Tab 切换动画
         }
 
@@ -1503,8 +1499,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
               await persistVideoReadiness(error.diagnostic.currentStage || 'model', {
                 ...error.diagnostic, recoveryAttempts: videoReadinessRecoveryAttempts,
               });
-              const recovered = await clickAITab(webview, 'video');
-              if (!recovered) throw error;
+              await requireMode('video', true);
               await pause(750);
               await configure();
             }
@@ -1512,6 +1507,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           }
         }
 
+        if (mode === 'video') await requireMode('video', true);
         // 有参考图片时上传
         if (attachments && attachments.length > 0) {
           setAccountAutomationState(accountId, 'injecting', '上传参考图片...', 'uploading_assets');
@@ -1597,6 +1593,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // 注入生成状态网络监听器（后台 webview 也能准确检测生成完成）
       await injectGenerationMonitor(webview);
       if (mode === 'video') {
+        await requireMode('video', true);
         await resetVideoCaptureCache(webview);
       }
 
@@ -1772,6 +1769,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // P0：真实发送是不可重复副作用。先从当前任务快照核对 runId/submittedAt，
       // 再把本次提交意图持久化；写入失败或运行已变化时绝不点击页面。
       if (!submissionMarkedAt) {
+        if (mode === 'video') await requireMode('video', true);
         submissionMarkedAt = await markSubmissionIntent('submitting', '正在发送...');
       } else {
         await updateTaskRuntime(taskId, {
@@ -1792,6 +1790,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       // 之前的"生成视频"文字按钮会发送默认提示词，不是输入框内容
       if (!authorizationTriggeredSubmission) {
         try {
+          if (mode === 'video') await requireMode('video', true);
           submitted = await Promise.race([
             submitPromptWithNativeClick(webview),
             new Promise<boolean>((_, rej) => setTimeout(() => rej(new Error('提交超时')), 10000)),
@@ -2093,7 +2092,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           cancelled && requestedCancellationStatus === 'cancelled'
             ? '任务已由本机控制面取消'
             : cancelled ? '用户已暂停，可随时重新执行' : errorMessage,
-          acceptedObservationActive
+          acceptedObservationActive && !confirmationPaused
             ? { status: 'manual_submission_observing', code: 'manual_review_required' }
             : confirmationPaused
             ? {
@@ -2118,7 +2117,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       } else {
         setAccountAutomationState(accountId, 'failed', errorMessage, 'failed');
         await failAutomation(taskId, accountId, errorMessage, errorInfo);
-        if (quotaExhausted && await retryTask(taskId)) {
+        if (quotaExhausted && !useTaskStore.getState().tasks.find(t => t.id === taskId)?.runtime?.submittedAt &&
+          useTaskStore.getState().tasks.find(t => t.id === taskId)?.source !== 'csv' && await retryTask(taskId)) {
           const state = useTaskStore.getState();
           const queuedTask = state.tasks.find((item) => item.id === taskId);
           const fallbackAccountId = queuedTask ? selectQuotaFallbackAccount(
@@ -2167,6 +2167,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       pendingCancellationStatusRef.current.delete(taskId);
       runningRef.current.delete(accountId);
       await automationEngine.release(taskId);
+      const pausedTask = useTaskStore.getState().tasks.find(t => t.id === taskId);
+      if (pausedTask?.status === 'waiting_generation_confirmation' && pausedTask.runtime?.acceptanceObservation?.outcome === 'observing') {
+        window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId } }));
+      }
       setTimeout(() => useTaskStore.getState().processQueue(), 0);
     }
   };

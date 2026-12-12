@@ -633,6 +633,16 @@ body {
   flex-shrink: 0;
 }
 
+.csv-batch-summary {
+  color: #c6c6e0;
+  font-size: 12px;
+  padding: 6px 12px;
+  background: #202035;
+  overflow-wrap: anywhere;
+}
+.csv-batch-summary button { margin: 4px 0 0 8px; }
+.task-console-actions, .task-console-stats { flex-wrap: wrap; max-width: 100%; }
+
 .task-console-actions {
   display: flex;
   gap: 6px;

@@ -126,6 +126,7 @@ export interface TaskCsvAccountProjection {
 /** CSV 导入命令：纯文本 + 账号投影 + 可选项目 ID */
 export interface TaskCsvImportCommand {
   text: string;
+  preview?: boolean;
   accounts: readonly TaskCsvAccountProjection[];
   projectId?: string;
 }
@@ -257,7 +258,7 @@ export class TaskService {
       if (actual === null || expected.blockedByTaskIds === null) {
         if (actual !== expected.blockedByTaskIds) return false;
       } else if (actual.length !== expected.blockedByTaskIds.length
-        || actual.some((id, index) => id !== expected.blockedByTaskIds![index])) {
+        || actual.some((id, index) => id !== expected.blockedByTaskIds?.[index])) {
         return false;
       }
     }
@@ -325,8 +326,8 @@ export class TaskService {
     const task = tasks.find((item) => item.id === params.taskId);
     if (!task) return { success: false, error: '任务不存在' };
     if (ACTIVE.has(task.status)) return { success: false, error: '任务正在自动化执行中，无法重新指派' };
-    if (task.runtime?.provider === 'dola' && requiresSubmissionReconciliation(task)) {
-      return { success: false, error: 'Dola 任务须先核对原对话，再重新指派' };
+    if (requiresSubmissionReconciliation(task)) {
+      return { success: false, error: '任务须先核对原对话，再重新指派' };
     }
     task.assignedAccountId = params.accountId;
     // 指派本身永远不是执行授权；需要执行时必须显式 armTasks。
@@ -340,7 +341,7 @@ export class TaskService {
     if (!tasks) return { success: false, error: WRITE_ERROR };
     const task = tasks.find((item) => item.id === params.taskId);
     if (!task) return { success: false, error: '任务不存在' };
-    if (task.runtime?.provider === 'dola' && requiresSubmissionReconciliation(task)) {
+    if (requiresSubmissionReconciliation(task)) {
       return { success: false, error: 'Dola 任务须先核对原对话，再编辑重跑' };
     }
     const prompt = params.updates?.prompt?.trim();
@@ -420,11 +421,40 @@ export class TaskService {
     return { success: true, data: task };
   }
 
+  private finishBoundRun(task: Task, params: TaskUpdateStatusParams): boolean {
+    const expected = params.expectedObservation;
+    if (expected) {
+      const runtime = task.runtime;
+      const binding = runtime?.acceptanceObservation;
+      if (params.status !== 'done' || params.outputs?.length !== 1 || !params.outputs[0].startsWith('https://') ||
+          !runtime || runtime.runId !== expected.runId || task.assignedAccountId !== expected.accountId ||
+          runtime.conversationUrl !== expected.conversationUrl ||
+          !['generating','manual_submission_observing','waiting_generation_confirmation','paused','fail'].includes(task.status) ||
+          (binding && (binding.runId !== expected.runId || binding.accountId !== expected.accountId ||
+            binding.conversationUrl !== expected.conversationUrl || binding.outcome === 'completed')) ||
+          task.artifacts?.some(a => a.url === params.outputs?.[0] && a.runId !== expected.runId)) {
+        return false;
+      }
+      runtime.stage = 'completed';
+      runtime.message = '原会话产物已核对';
+      runtime.lastHeartbeatAt = this.now();
+      const record = task.runHistory?.find(r => r.runId === runtime.runId);
+      if (record) {
+        record.finalStage = 'completed';
+        record.outcome = 'done';
+        record.finishedAt = runtime.lastHeartbeatAt;
+        record.errorCode = undefined;
+      }
+    }
+    return true;
+  }
+
   updateStatus(params: TaskUpdateStatusParams): TaskServiceResult {
     const tasks = this.readTasks();
     if (!tasks) return { success: false, error: WRITE_ERROR };
     const task = tasks.find((item) => item.id === params.taskId);
     if (!task) return { success: false, error: '任务不存在' };
+    if (!this.finishBoundRun(task, params)) return { success:false, error:'原运行或会话已变化，未登记产物' };
     task.status = params.status;
     if (params.result !== undefined) task.result = params.result;
     const timestamp = this.now();
@@ -790,6 +820,12 @@ export class TaskService {
   }
 
   /** CSV 批量导入：纯文本解析 → 字段规范化 → 账号匹配 → 依赖映射 → 单次 Repository 写入 */
+  /** 在线批次事务。仅在同一同步调用内使用仓库的版本快照，提交时再次检查漂移。 */
+  commitCsvBatch(snapshot: Task[], added: Task[]): boolean {
+    snapshot.push(...added);
+    return this.persist(snapshot);
+  }
+
   importCsv(command: TaskCsvImportCommand): TaskServiceResult<TaskCsvImportResultData> {
     // 1. 去除 UTF-8 BOM
     const text = command.text.replace(/^\uFEFF/, '');
@@ -957,6 +993,10 @@ export class TaskService {
         .map((rowNumber) => taskByCsvRow.get(rowNumber)?.id)
         .filter((id): id is string => !!id);
     });
+
+    if (command.preview) {
+      return { success: true, data: { tasks: imported, batchId, imported: imported.length, skipped: errors.length, errors } };
+    }
 
     // 13. 所有有效任务一次性追加至 Repository 返回的受追踪数组
     existingTasks.push(...imported);

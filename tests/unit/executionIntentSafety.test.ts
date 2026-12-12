@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountAvailability, Task } from '../../src/types';
 import { useAccountStore } from '../../src/store/useAccountStore';
-import { useTaskStore } from '../../src/store/useTaskStore';
+import { syncControlTasks, useTaskStore } from '../../src/store/useTaskStore';
 
 type MockFn = ReturnType<typeof vi.fn>;
 
@@ -127,6 +127,23 @@ describe('execution intent safety behavior', () => {
     expect(processQueue).not.toHaveBeenCalled();
     expect(startAutomation).not.toHaveBeenCalled();
     expect(useTaskStore.getState().tasks[0].executionIntent).toBe('hold');
+  });
+
+  it('Agent 刚指派就启动时使用持久化账号，同一任务只预约一次', async () => {
+    const stale = queuedTask('fresh', null, 'hold', NOW);
+    let current = {...stale, assignedAccountId:'acc-1'} as Task;
+    const api = globalMocks.window.electronAPI.tasks;
+    api.list.mockImplementation(async () => [current]);
+    api.updateRuntime.mockImplementation(async (id: string, patch: Partial<Task>) => {
+      current = { ...current, ...patch };
+      return {success:true,task:current};
+    });
+    useTaskStore.setState({tasks:[stale]});
+    await syncControlTasks([stale.id], false);
+    expect(useTaskStore.getState().tasks[0].assignedAccountId).toBe('acc-1');
+    expect(await actualStartAutomation(stale.id)).toBe(true);
+    expect(await actualStartAutomation(stale.id)).toBe(false);
+    expect(api.acquireLock).toHaveBeenCalledTimes(1);
   });
 
   it('armTasks persists armed and explicitly schedules the queue', async () => {

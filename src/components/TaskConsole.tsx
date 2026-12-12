@@ -8,6 +8,7 @@
  * - 任务列表中显示模式标签
  */
 
+import { syncControlTasks } from '../store/useTaskStore';
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Button, Select, Input, Modal, Dropdown, Space, Segmented, Tooltip, message, Switch } from 'antd';
 import type { MenuProps } from 'antd';
@@ -117,7 +118,6 @@ const ModeSelector: React.FC<{
   );
 };
 
-type ArmTasksFn = (taskIds: string[]) => Promise<{ armed: number; failed: number; error?: string }>;
 
 function autoExecuteTooltip(enabled: boolean): string {
   return enabled ? '导入后执行：开启' : '导入后执行：关闭';
@@ -127,19 +127,11 @@ function importedExecutionSuffix(armed: number): string {
   return armed > 0 ? `，已显式授权执行 ${armed} 条` : '';
 }
 
-async function armImportedTasksAfterAssignment(importedTasks: Task[], autoExecute: boolean, armTasks: ArmTasksFn): Promise<number> {
-  if (!autoExecute || importedTasks.length === 0) return 0;
-  const importedIds = new Set(importedTasks.map((task) => task.id));
-  const assignedIds = useTaskStore.getState().tasks
-    .filter((task) => importedIds.has(task.id) && task.assignedAccountId)
-    .map((task) => task.id);
-  if (assignedIds.length === 0) {
-    message.info('已导入任务，但没有已指派账号；任务保持 hold，需指派后手动启动');
-    return 0;
-  }
-  const armResult = await armTasks(assignedIds);
-  if (armResult.failed > 0) message.warning(armResult.error || `${armResult.failed} 条任务执行意图写入失败，已保持 hold`);
-  return armResult.armed;
+async function startCsvBatch(projectId: string, batchId: string, count: number): Promise<number> {
+  const result = await window.electronAPI.tasks.armBatch(projectId, batchId, count, false);
+  if (!result.ok) { message.error('未启动本批 · ' + result.code); return 0; }
+  await syncControlTasks((result.rows || []).map(r => r.taskId), !!result.armedCount);
+  return result.armedCount || 0;
 }
 
 // ==================== 组件 ====================
@@ -149,8 +141,8 @@ const TaskConsole: React.FC = () => {
     tasks: allTasks,
     addTasks,
     importCsv,
-    assignTask,
     armTasks,
+    assignTask,
     deleteTask,
     batchPause,
     startAutomation,
@@ -292,7 +284,9 @@ const TaskConsole: React.FC = () => {
       const assignment = autoAssign && result.tasks.length > 0
         ? await autoAssignTasks(result.tasks)
         : { assigned: 0, unassigned: 0 };
-      const armed = await armImportedTasksAfterAssignment(result.tasks, autoExecute, armTasks);
+      const first = result.tasks[0];
+      const armed = autoExecute && first?.batchId && first.projectId
+        ? await startCsvBatch(first.projectId, first.batchId, result.tasks.length) : 0;
       const suffix = importedExecutionSuffix(armed);
       if (result.errors.length > 0) {
         message.warning(`已导入 ${result.imported} 条，跳过 ${result.skipped} 条；${result.errors[0]}${suffix}`);
@@ -304,7 +298,7 @@ const TaskConsole: React.FC = () => {
     } finally {
       setIsCsvImporting(false);
     }
-  }, [autoAssign, autoAssignTasks, autoExecute, armTasks, importCsv, isCsvImporting]);
+  }, [autoAssign, autoAssignTasks, autoExecute, importCsv, isCsvImporting]);
 
   const handleCsvDragEnter = useCallback((event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -338,8 +332,7 @@ const TaskConsole: React.FC = () => {
 
   const handleAutoExecuteChange = useCallback(async (enabled: boolean) => {
     setAutoExecute(enabled);
-    const settings = await window.electronAPI.settings.get();
-    const result = await window.electronAPI.settings.save({ ...settings, autoExecuteEnabled: enabled });
+    const result = await window.electronAPI.settings.save({ autoExecuteEnabled: enabled });
     if (!result.success) {
       setAutoExecute(!enabled);
       message.error(result.error || '导入后执行设置保存失败');
@@ -348,8 +341,7 @@ const TaskConsole: React.FC = () => {
 
   const handleAutoAssignChange = useCallback(async (enabled: boolean) => {
     setAutoAssign(enabled);
-    const settings = await window.electronAPI.settings.get();
-    const result = await window.electronAPI.settings.save({ ...settings, autoAssignEnabled: enabled });
+    const result = await window.electronAPI.settings.save({ autoAssignEnabled: enabled });
     if (!result.success) {
       setAutoAssign(!enabled);
       message.error(result.error || '自动指派设置保存失败');
@@ -581,7 +573,7 @@ const TaskConsole: React.FC = () => {
         {status === 'queued' && <ClockCircleOutlined style={{ marginRight: 4 }} />}
         {status === 'done' && <CheckCircleOutlined style={{ marginRight: 4 }} />}
         {status === 'fail' && <CloseCircleOutlined style={{ marginRight: 4 }} />}
-        {cfg.label}
+        {status === 'queued' && task.executionIntent !== 'armed' ? '待启动' : cfg.label}
       </span>
     );
   };
@@ -713,7 +705,26 @@ const TaskConsole: React.FC = () => {
 
   // ---- 统计 ----
 
-  const queuedCount = tasks.filter((t) => t.status === 'queued').length;
+  const queuedCount = tasks.filter(t => t.status === 'queued' && t.executionIntent === 'armed').length;
+  const heldCount = tasks.filter(t => t.status === 'queued' && t.executionIntent !== 'armed').length;
+  const batchId = [...tasks].reverse().find(t => t.source === 'csv' && t.batchId)?.batchId;
+  const batch = tasks.filter(t => t.batchId === batchId);
+  const [preview, setPreview] = useState<{ id: string; count: number; details: string }>({ id: '', count: 0, details: '' });
+  const [arming, setArming] = useState(false);
+  const count = batch.length;
+  useEffect(() => {
+    if (!batchId) return;
+    let current = true;
+    void window.electronAPI.tasks.armBatch(activeProjectId, batchId, count, true).then(result => {
+      const labels: Record<string,string> = { READY:'可启动', ACCOUNT_REQUIRED:'待指派', ACCOUNT_ACTION_REQUIRED:'账号需处理',
+        QUOTA_UNAVAILABLE:'额度不足', EXPLICIT_START_REQUIRED:'请单独启动', DEPENDENCY_NOT_READY:'依赖未完成',
+        INVALID_ASSET:'素材已变化', REVIEW_REQUIRED:'需人工核查', ALREADY_ARMED:'已授权', FAIL:'已失败', DONE:'已完成' };
+      if (current) setPreview({ id:batchId, count:result.eligibleCount || 0,
+        details:result.rows?.map(r => '第 ' + r.row + ' 行 · ' + (labels[r.reason] || r.reason)).join('\n') || result.code });
+    });
+    return () => { current = false; };
+  }, [activeProjectId, batchId, count, accounts, allTasks]);
+  const eligible = preview.id === batchId ? preview.count : 0;
   const runningCount = tasks.filter(
     (t) => t.status === 'executing' || t.status === 'generating' || t.status === 'waiting_verification' || t.status === 'waiting_generation_confirmation' || t.status === 'manual_submission_observing'
   ).length;
@@ -744,6 +755,7 @@ const TaskConsole: React.FC = () => {
         </Tooltip>
         <div className="task-console-stats">
           <span className="stat-badge running"><LoadingOutlined spin={runningCount > 0} /> 运行 {runningCount}</span>
+          {heldCount > 0 && <span className="stat-badge">待启动 {heldCount}</span>}
           <span className="stat-badge queued"><ClockCircleOutlined /> 排队 {queuedCount}</span>
           <span className="stat-badge done"><CheckCircleOutlined /> 完成 {doneCount}</span>
           {failCount > 0 && (
@@ -767,7 +779,7 @@ const TaskConsole: React.FC = () => {
                 checked={autoAssign}
                 onChange={(enabled) => void handleAutoAssignChange(enabled)}
               />
-              <span style={{ color: '#9898b8', fontSize: 12 }}>自动指派</span>
+              <span style={{ color: '#9898b8', fontSize: 12 }}>下次导入自动指派</span>
             </div>
           </Tooltip>
           <Tooltip title={autoExecuteTooltip(autoExecute)}>
@@ -777,7 +789,7 @@ const TaskConsole: React.FC = () => {
                 checked={autoExecute}
                 onChange={(enabled) => void handleAutoExecuteChange(enabled)}
               />
-              <span style={{ color: '#9898b8', fontSize: 12 }}>导入后执行</span>
+              <span style={{ color: '#9898b8', fontSize: 12 }}>下次导入后执行</span>
             </div>
           </Tooltip>
           <Button
@@ -788,7 +800,7 @@ const TaskConsole: React.FC = () => {
           >
             添加任务
           </Button>
-          <Tooltip title="从 CSV 导入任务批次">
+          <Tooltip title={`导入到 ${activeProject?.name || activeProjectId} · ${activeProjectId}`}>
             <Button
               size="small"
               icon={<FileExcelOutlined />}
@@ -821,6 +833,17 @@ const TaskConsole: React.FC = () => {
           )}
         </div>
       </div>
+
+      {batchId && <div className="csv-batch-summary">
+        <div>{activeProject?.name || activeProjectId} · {batchId}</div>
+        <Tooltip title={<div style={{ whiteSpace: 'pre-line', maxHeight: 250, overflow: 'auto' }}>{preview.details}</div>}>
+          <span>已指派 {batch.filter(t => t.assignedAccountId).length}/{count} · 待启动 {batch.filter(t => t.status === 'queued' && t.executionIntent !== 'armed').length} · 可调度 {eligible} ⓘ</span>
+        </Tooltip>
+        <Button size="small" loading={arming} disabled={!eligible || arming} onClick={async () => {
+          setArming(true);
+          try { await startCsvBatch(activeProjectId, batchId, count); } finally { setArming(false); }
+        }}>启动本批 {eligible} 条已指派任务</Button>
+      </div>}
 
       {/* 错误提示 */}
       {error && (

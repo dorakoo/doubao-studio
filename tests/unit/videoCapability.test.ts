@@ -555,9 +555,9 @@ describe('新版视频控件适配契约', () => {
     expect(injected).toContain('data-valid-btn="mode-select-action-btn"');
     expect(injected).toContain('data-input-engine-actionbar-control-key="video-model"');
     expect(injected).toContain('data-creation-params-panel-id');
-    expect(injected).toContain('waitForModeEntry(15000)');
-    expect(injected).toContain('findVisibleModeMenuOption(5000)');
-    expect(injected).toContain('waitForVideoControls(15000)');
+    expect(injected).toContain('aria-controls');
+    expect(injected).toContain('elementFromPoint');
+    expect(injected).not.toContain('button-bottom');
   });
 
   it('视频入口超时返回 false，调用链必须在参数配置前 fail-closed', async () => {
@@ -569,11 +569,11 @@ describe('新版视频控件适配契约', () => {
     expect(await clickAITab(webview, 'video')).toBe(false);
 
     const panelSource = readFileSync(resolve(__dirname, '../../src/components/BrowserPanel.tsx'), 'utf8');
-    const switchGuard = panelSource.indexOf('const switched = await clickAITab(webview, mode)');
-    const configureCall = panelSource.indexOf('await configureVideoOptions(webview, videoConfig)');
+    const switchGuard = panelSource.indexOf('await requireMode(mode)');
+    const configureCall = panelSource.indexOf('configureVideoOptions(webview, videoConfig');
     expect(switchGuard).toBeGreaterThan(-1);
-    expect(panelSource.slice(switchGuard, configureCall)).toContain('if (!switched)');
-    expect(panelSource.slice(switchGuard, configureCall)).toContain('已在提交前停止');
+    expect(configureCall).toBeGreaterThan(switchGuard);
+    expect(panelSource.slice(0, switchGuard)).toContain('if (!entry.ok)');
   });
 
   it('权威控件和精确模型选项均采用有界轮询，不依赖固定菜单等待', () => {

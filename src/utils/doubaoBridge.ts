@@ -15,6 +15,7 @@
  * 3. 每个 executeJavaScript 调用都有 10s 超时保护
  */
 
+import { composerProgram, popupProbe, type EntryReport } from './composerEntry';
 import { classifyMaterialAuthorizationSnapshot, decideMaterialAuthorizationAutoConfirm } from './materialAuthorization';
 import type { MaterialAuthorizationState } from './materialAuthorization';
 import { classifyUploadReadinessFailure, getObservedUploadCount, nextStableUploadCount } from './uploadReadiness';
@@ -161,7 +162,7 @@ export async function injectPrompt(
   prompt: string,
   maxRetries: number = 3
 ): Promise<boolean> {
-  console.log(`[doubaoBridge] injectPrompt 原始提示词长度=${prompt.length}, 前30字="${prompt.substring(0, 30)}..."`);
+  console.log(`[doubaoBridge] injectPrompt 原始提示词长度=${prompt.length}`);
 
   // 注入前先检查按钮初始状态
   const initialBtnReady = await checkSendButtonReady(webview);
@@ -228,7 +229,7 @@ export async function injectPrompt(
 
     const result = await tryInjectOnce(webview, prompt);
     if (result.ok) {
-      console.log(`[doubaoBridge] injectPrompt 成功 method=${result.method} tag=${result.tag} actualLen=${result.actualLen} expectedLen=${prompt.length} preview="${result.preview || ''}"`);
+      console.log(`[doubaoBridge] injectPrompt 成功 method=${result.method} tag=${result.tag} actualLen=${result.actualLen} expectedLen=${prompt.length}`);
 
       // 关键验证：检查发送按钮是否变为可用状态（React 状态同步的金标准）
       const btnReady = await checkSendButtonReady(webview);
@@ -2739,242 +2740,18 @@ export function switchMode(webview: WebviewHandle, mode: string): void {
  * 豆包统一页面底部输入框下方有「图像」「视频」Tab
  * 注意：必须排除左侧边栏菜单中的同名元素
  */
-export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'): Promise<boolean> {
-  const tabLabel = mode === 'image' ? '图片生成' : '视频生成';
-  const labels = mode === 'image' ? ['图片生成', '图像生成'] : [tabLabel];
-  const code = `
-    (async function() {
-      try {
-        function sleep(ms) {
-          return new Promise(function(resolve) { setTimeout(resolve, ms); });
-        }
-        function activate(el) {
-          if (!el) return false;
-          var r = el.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return false;
-          var x = Math.round(r.left + r.width / 2);
-          var y = Math.round(r.top + r.height / 2);
-          var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
-          try { el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, opts))); } catch (_) {}
-          el.dispatchEvent(new MouseEvent('mousedown', opts));
-          try { el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, opts))); } catch (_) {}
-          el.dispatchEvent(new MouseEvent('mouseup', opts));
-          el.dispatchEvent(new MouseEvent('click', opts));
-          return true;
-        }
-        var modeLabels = ${JSON.stringify(labels)};
-        function textOf(el) {
-          return String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-        }
-        function isVisible(el) {
-          var r = el.getBoundingClientRect();
-          var style = window.getComputedStyle(el);
-          return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-        }
-        function imageModeReady() {
-          var active = document.querySelectorAll(
-            '#input-engine-container [data-testid="chat_input_action_mode"], ' +
-            '#input-engine-container [aria-selected="true"], #input-engine-container [aria-pressed="true"]'
-          );
-          return Array.from(active).some(function(el) { return isVisible(el) && modeLabels.includes(textOf(el)); });
-        }
-        function videoControlsReady() {
-          var model = document.querySelector('[data-input-engine-actionbar-control-key="video-model"]');
-          var composite = document.querySelector('[data-creation-params-panel-id]');
-          return Boolean(model && composite && model.getBoundingClientRect().width > 20 &&
-            composite.getBoundingClientRect().width > 20);
-        }
-        async function waitForVideoControls(timeoutMs) {
-          var deadline = Date.now() + timeoutMs;
-          while (Date.now() < deadline) {
-            if (videoControlsReady()) return true;
-            await sleep(250);
-          }
-          return videoControlsReady();
-        }
-        async function waitForModeEntry(timeoutMs) {
-          var deadline = Date.now() + timeoutMs;
-          while (Date.now() < deadline) {
-            var textarea = document.querySelector('textarea');
-            var textareaRect = textarea ? textarea.getBoundingClientRect() : null;
-            var entries = Array.from(document.querySelectorAll('button, [role="tab"], div, span, a'));
-            var ready = entries.some(function(el) {
-              var r = el.getBoundingClientRect();
-              var text = (el.innerText || '').replace(/\\s+/g, ' ').trim();
-              var visible = r.width > 0 && r.height > 0 && r.top >= 0 && r.left > 200;
-              var nearEditor = textareaRect && r.top > textareaRect.bottom - 10 && r.top < window.innerHeight;
-              if (el.closest('#input-engine-container') && isVisible(el) && modeLabels.includes(text)) return true;
-              return visible && text.length < 20 && modeLabels.some(function(label) { return text.includes(label); }) &&
-                (nearEditor || r.top > window.innerHeight * 0.5);
-            });
-            if (ready) return true;
-            await sleep(250);
-          }
-          return false;
-        }
-        async function findVisibleModeMenuOption(timeoutMs) {
-          var deadline = Date.now() + timeoutMs;
-          while (Date.now() < deadline) {
-            var options = Array.from(document.querySelectorAll('#input-engine-container button')).filter(function(el) {
-              var r = el.getBoundingClientRect();
-              return r.width > 0 && r.height > 0 && (el.innerText || '').replace(/\\s+/g, ' ').trim() === '视频生成';
-            });
-            if (options.length > 0) return options[options.length - 1];
-            await sleep(250);
-          }
-          return null;
-        }
-        async function finishVideoModeSelection(initialMethod, initialTag, initialRect) {
-          if ('${mode}' !== 'video') {
-            var deadline = Date.now() + 2000;
-            while (!imageModeReady() && Date.now() < deadline) await sleep(150);
-            if (!imageModeReady()) return { ok: false, error: '图片模式已点击但未回读到选中状态' };
-            return { ok: true, method: initialMethod, tag: initialTag, pos: Math.round(initialRect.left) + ',' + Math.round(initialRect.top) };
-          }
-          if (await waitForVideoControls(1500)) {
-            return { ok: true, method: initialMethod + '-verified', tag: initialTag, pos: Math.round(initialRect.left) + ',' + Math.round(initialRect.top) };
-          }
-
-          // 2026-08 新版首击只展开“模式”菜单，并不会真正选中视频模式。
-          // 必须从当前模式触发器再次打开菜单，再点击菜单内的精确“视频生成”，
-          // 并以模型/组合控件实际挂载作为唯一成功证据。
-          var modeTrigger = document.querySelector('[data-valid-btn="mode-select-action-btn"]');
-          if (modeTrigger && modeTrigger.getBoundingClientRect().width > 0) {
-            activate(modeTrigger);
-          }
-          var option = await findVisibleModeMenuOption(5000);
-          if (!activate(option)) {
-            return { ok: false, error: '视频模式菜单选项不可见' };
-          }
-          if (!await waitForVideoControls(15000)) {
-            return { ok: false, error: '视频模式已点击但参数控件未挂载' };
-          }
-          var optionRect = option.getBoundingClientRect();
-          return { ok: true, method: initialMethod + '-menu-confirmed', tag: option.tagName, pos: Math.round(optionRect.left) + ',' + Math.round(optionRect.top) };
-        }
-        if ('${mode}' === 'image' && imageModeReady()) return { ok: true, method: 'already-selected' };
-        if ('${mode}' === 'video' && videoControlsReady()) return { ok: true, method: 'already-selected' };
-        if (!await waitForModeEntry(15000)) {
-          return { ok: false, error: '${tabLabel}模式入口未在等待窗口内挂载' };
-        }
-        var allEls = document.querySelectorAll('button, [role="tab"], div, span, a');
-
-        var composerButtons = Array.from(document.querySelectorAll(
-          '#input-engine-container button, #input-engine-container [role="tab"]'
-        )).filter(function(el) { return isVisible(el) && !el.disabled && modeLabels.includes(textOf(el)); });
-        if (composerButtons.length === 1) {
-          var entry = composerButtons[0];
-          activate(entry);
-          return await finishVideoModeSelection('composer-button', entry.tagName, entry.getBoundingClientRect());
-        }
-
-        // 先找到 textarea 输入框的位置
-        var textarea = document.querySelector('textarea');
-        var textareaRect = textarea ? textarea.getBoundingClientRect() : null;
-        var viewportHeight = window.innerHeight;
-
-        // 收集所有文本匹配的元素（宽松匹配：innerText 包含目标文本）
-        var candidates = [];
-        for (var i = 0; i < allEls.length; i++) {
-          var el = allEls[i];
-          var innerText = (el.innerText || '').trim();
-          var directText = '';
-          for (var j = 0; j < el.childNodes.length; j++) {
-            if (el.childNodes[j].nodeType === 3) directText += el.childNodes[j].textContent || '';
-          }
-          directText = directText.trim();
-
-          // 匹配条件：直接文本等于目标 或 innerText 等于目标 或短文本 includes 匹配
-          // includes 匹配限制 innerText 长度 < 20，避免匹配到包含目标文本的大容器
-          var exactMatch = modeLabels.includes(directText) || modeLabels.includes(innerText);
-          var includesMatch = '${mode}' === 'video' && !exactMatch && innerText.length < 20 && innerText.includes('${tabLabel}');
-          if (!exactMatch && !includesMatch) continue;
-          if (el.offsetParent === null) continue;
-
-          var rect = el.getBoundingClientRect();
-          if (rect.top < 0 || rect.left < 0) continue;
-          if (rect.width === 0 || rect.height === 0) continue;
-
-          candidates.push({
-            el: el,
-            rect: rect,
-            tag: el.tagName,
-            isButton: el.tagName === 'BUTTON' || el.getAttribute('role') === 'tab',
-            nearTextarea: textareaRect && rect.top > textareaRect.bottom - 10 && rect.top < viewportHeight,
-            inBottomHalf: rect.top > viewportHeight * 0.5,
-            notInSidebar: rect.left > 200,
-            isSmall: rect.width < 150 && rect.height < 60,
-            directTextMatch: directText === '${tabLabel}',
-          });
-        }
-
-        // 优先：button/tab role + textarea 附近 + 不在侧边栏
-        for (var i = 0; i < candidates.length; i++) {
-          var c = candidates[i];
-          if (c.isButton && c.nearTextarea && c.notInSidebar) {
-            activate(c.el);
-            return await finishVideoModeSelection('button-near-textarea', c.tag, c.rect);
-          }
-        }
-
-        // 次优先：button/tab role + 页面下半 + 不在侧边栏
-        for (var i = 0; i < candidates.length; i++) {
-          var c = candidates[i];
-          if (c.isButton && c.inBottomHalf && c.notInSidebar) {
-            activate(c.el);
-            return await finishVideoModeSelection('button-bottom', c.tag, c.rect);
-          }
-        }
-
-        // 兜底1：任何匹配 + textarea 附近 + 不在侧边栏 + 小元素
-        for (var i = 0; i < candidates.length; i++) {
-          var c = candidates[i];
-          if (c.nearTextarea && c.notInSidebar && c.isSmall) {
-            activate(c.el);
-            return await finishVideoModeSelection('near-textarea', c.tag, c.rect);
-          }
-        }
-
-        // 兜底2：任何匹配 + 不在侧边栏
-        for (var i = 0; i < candidates.length; i++) {
-          var c = candidates[i];
-          if (c.notInSidebar) {
-            activate(c.el);
-            return await finishVideoModeSelection('not-sidebar', c.tag, c.rect);
-          }
-        }
-
-        // 全部失败，输出诊断信息
-        var diag = [];
-        for (var i = 0; i < allEls.length; i++) {
-          var el = allEls[i];
-          var t = (el.innerText || '').trim();
-          if (t.indexOf('${tabLabel}') >= 0 && t.length < 50) {
-            var r = el.getBoundingClientRect();
-            diag.push(el.tagName + '|' + t.substring(0,20) + '|' + Math.round(r.left) + ',' + Math.round(r.top) + '|' + Math.round(r.width) + 'x' + Math.round(r.height));
-          }
-        }
-        return { ok: false, error: '未找到${tabLabel}Tab, candidates=' + candidates.length + ', diag=' + diag.join('; ') };
-      } catch (e) {
-        return { ok: false, error: e.message };
-      }
-    })();
-  `;
-
+export async function inspectComposerEntry(
+  webview: WebviewHandle, mode: 'image' | 'video', verifyOnly = false,
+): Promise<EntryReport> {
   try {
-    const result = await safeExecuteJS<{ ok: boolean; error?: string; method?: string; tag?: string; pos?: string }>(
-      webview, code, 40000, 'clickAITab'
-    );
-    if (result.ok) {
-      console.log(`[doubaoBridge] 已点击${tabLabel}Tab, 方法: ${result.method}, tag: ${result.tag}, pos: ${result.pos}`);
-    } else {
-      console.warn(`[doubaoBridge] 点击${tabLabel}Tab 失败:`, result.error);
-    }
-    return result.ok;
-  } catch (err: any) {
-    console.error('[doubaoBridge] clickAITab 异常:', err.message);
-    return false;
+    return await safeExecuteJS<EntryReport>(webview, composerProgram(mode, verifyOnly), 40_000, 'clickAITab');
+  } catch {
+    return { ok: false, reason: 'probe_failed', candidates: 0, attempts: 1, clicks: [] };
   }
+}
+
+export async function clickAITab(webview: WebviewHandle, mode: 'image' | 'video'): Promise<boolean> {
+  return (await inspectComposerEntry(webview, mode)).ok;
 }
 
 /**
@@ -3708,73 +3485,10 @@ export async function dismissKnownDesktopDownloadPromotion(
   webview: WebviewHandle,
 ): Promise<KnownPopupDismissResult> {
   const inspect = async (dismissModern = false): Promise<{
-    present: boolean; position?: string; method?: string; clicked?: boolean;
+    present: boolean; method?: string; clicked?: boolean;
   }> => safeExecuteJS(
     webview,
-    `
-      (function() {
-        var normalize = function(value) { return String(value || '').replace(/\\s+/g, ' ').trim(); };
-        var visible = function(el) {
-          if (!el) return false;
-          var style = window.getComputedStyle(el);
-          var rect = el.getBoundingClientRect();
-          return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
-        };
-        var modern = Array.from(document.querySelectorAll('[role="dialog"], dialog')).find(function(dialog) {
-          return visible(dialog) && Array.from(dialog.querySelectorAll('h1,h2,h3,[role="heading"]')).some(function(heading) {
-            return visible(heading) && normalize(heading.innerText || heading.textContent) === '下载电脑版 新用户领 30 天订阅权益';
-          });
-        });
-        if (modern) {
-          var close = Array.from(modern.querySelectorAll('button')).filter(function(button) {
-            var label = normalize(button.getAttribute('aria-label') || button.innerText || button.getAttribute('title'));
-            return visible(button) && !button.disabled && label === '关闭';
-          });
-          if (${dismissModern} && close.length === 1) {
-            close[0].click();
-            return { present: true, method: 'close-labelled', clicked: true };
-          }
-          return { present: true };
-        }
-
-        var title = Array.from(document.querySelectorAll('h1,h2,h3,div,span')).find(function(el) {
-          return visible(el) && normalize(el.innerText || el.textContent) === '下载电脑版';
-        });
-        if (!title) return { present: false };
-        var root = title;
-        for (var depth = 0; depth < 10 && root; depth += 1) {
-          var text = normalize(root.innerText || root.textContent);
-          if (text.indexOf('下载电脑版') >= 0 && text.indexOf('使用完整功能') >= 0) break;
-          root = root.parentElement;
-        }
-        if (!root) return { present: false };
-        var rootText = normalize(root.innerText || root.textContent);
-        if (rootText.indexOf('下载电脑版') < 0 || rootText.indexOf('使用完整功能') < 0) return { present: false };
-        var controls = Array.from(root.querySelectorAll('button,[role="button"],a,[aria-label],[title],div,span')).filter(visible);
-        var target = controls.find(function(el) { return normalize(el.innerText || el.textContent) === '下次提醒我'; });
-        var method = 'snooze';
-        if (!target) {
-          target = controls.find(function(el) {
-            var label = normalize([el.getAttribute('aria-label'), el.getAttribute('title')].filter(Boolean).join(' '));
-            return label === '关闭' || label === '关闭弹窗';
-          });
-          method = 'close';
-        }
-        if (!target) {
-          var rootRect = root.getBoundingClientRect();
-          target = controls.find(function(el) {
-            var rect = el.getBoundingClientRect();
-            var square = rect.width >= 24 && rect.width <= 56 && rect.height >= 24 && rect.height <= 56;
-            return square && rect.right >= rootRect.right - 70 && rect.top <= rootRect.top + 70;
-          });
-          method = 'close-corner';
-        }
-        if (!target) return { present: true };
-        var rect = target.getBoundingClientRect();
-        return { present: true, method: method,
-          position: Math.round(rect.left + rect.width / 2) + ',' + Math.round(rect.top + rect.height / 2) };
-      })()
-    `,
+    `(function(){ ${popupProbe}; return inspectPopup(${dismissModern}) })()`,
     5000,
     'inspectDesktopDownloadPromotion',
   );
@@ -3787,15 +3501,7 @@ export async function dismissKnownDesktopDownloadPromotion(
   }
   if (!target.present) return 'none';
   try {
-    if (!target.clicked) {
-      if (!target.position || typeof webview.sendInputEvent !== 'function') return 'failed';
-      const [x, y] = target.position.split(',').map(Number);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return 'failed';
-      webview.sendInputEvent({ type: 'mouseMove', x, y });
-      webview.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-      await sleep(35);
-      webview.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-    }
+    if (!target.clicked) return 'failed';
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await sleep(250);
       if (!(await inspect()).present) {

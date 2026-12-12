@@ -19,6 +19,8 @@ import { replaceIpcHandlers } from './lifecycle';
 import { hasSavedDolaDownload, recoverInterruptedDownloads, removeExactDownloadPart } from '../utils/downloadRecovery';
 import { TaskEventStream } from '../core/TaskEventStream';
 import { TaskRepository } from '../core/TaskRepository';
+import { CsvBatches } from '../control/CsvBatches';
+import { listAccountsForLocalControl } from './accounts';
 import { TaskService } from '../core/TaskService';
 import type { ArtifactProbeResult } from '../core/TaskService';
 import type {
@@ -83,6 +85,11 @@ const taskService = new TaskService({
   probeArtifact: createArtifactProbe(),
   basename: (value) => require('path').basename(value),
 });
+
+export function csvBatches(): CsvBatches {
+  const root = require('node:path').join(app.getPath('userData'), 'DoubaoStudioAssets');
+  return new CsvBatches(taskService, listAccountsForLocalControl, root);
+}
 
 /** 仅供同进程本机控制面只读使用；返回脱敏由控制面负责。 */
 export function listTasksForLocalControl(): Task[] {
@@ -482,7 +489,7 @@ async function saveDolaVideo(sender: WebContents, params: DolaCaptureRequest): P
 const TASK_IPC_CHANNELS = [
   'tasks:list', 'tasks:add', 'tasks:assign', 'tasks:updateStatus', 'tasks:update',
   'tasks:delete', 'tasks:retry', 'tasks:batchPause', 'tasks:updateRuntime', 'tasks:setQualityVerdict', 'tasks:recordDolaResult', 'tasks:captureDolaVideo',
-  'tasks:acquireLock', 'tasks:renewLock', 'tasks:importCsv', 'tasks:releaseLock',
+  'tasks:armBatch', 'tasks:acquireLock', 'tasks:renewLock', 'tasks:importCsv', 'tasks:releaseLock',
   'tasks:getCompletedOutputs', 'tasks:selectImages', 'tasks:selectAudio',
   'tasks:readFileAsBase64', 'tasks:downloadOutputs', 'tasks:downloadPublicShareMedia', 'tasks:listDownloads',
   'tasks:exportDiagnostics', 'tasks:validateArtifact', 'tasks:saveAdapterReport',
@@ -722,6 +729,9 @@ export function registerTaskIPC(): () => void {
       return result.success ? { success: true, task: result.data } : result;
     }
   );
+
+  ipcMain.handle('tasks:armBatch', (_event, projectId: string, batchId: string, count: number, preview: boolean) =>
+    csvBatches().arm(projectId, batchId, { requestId: uuidv4(), expectedCount: count }, preview !== false));
 
   ipcMain.handle(
     'tasks:importCsv',
@@ -1096,7 +1106,8 @@ export function registerTaskIPC(): () => void {
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
+        const current = fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, 'utf-8')) : {};
+        fs.writeFileSync(settingsPath, JSON.stringify({ ...current, ...settings }, null, 2), 'utf-8');
         return { success: true };
       } catch (err: any) {
         return { success: false, error: err.message };

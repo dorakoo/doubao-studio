@@ -1,0 +1,229 @@
+import { describe, expect, it, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Account, Task, Project } from '@doubao-studio/contracts';
+import { TaskService } from '../../main/core/TaskService';
+import { TaskRepository } from '../../main/core/TaskRepository';
+import { TaskEventStream } from '../../main/core/TaskEventStream';
+import { normalizeTasks } from '../../main/utils/persistenceNormalization';
+import { LocalControlServer } from '../../main/control/LocalControlServer';
+import { CsvBatches } from '../../main/control/CsvBatches';
+import { composerProgram, type EntryReport } from '../../src/utils/composerEntry';
+import { resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
+import { handleControlCommand } from '../../src/control/handleControlCommand';
+import { createAcceptedObservationBinding } from '../../src/utils/acceptedObservation';
+
+async function layout(kind: string): Promise<{ log: string[]; result: EntryReport }> {
+  let now = 0, closed = false, selected = false, opened = false;
+  const log: string[] = [];
+  const make = (innerText: string, action = '') => ({
+    innerText, closest: () => null, contains: () => true,
+    getBoundingClientRect: () => ({width:60,height:30,left:20,top:20}),
+    getAttribute: (key: string) => key === 'aria-controls' && action === 'trigger' ? 'menu' : null,
+    hasAttribute: () => false,
+    click: () => {
+      log.push(action);
+      if (action === 'entry' || action === 'option') selected = true;
+      if (action === 'trigger') opened = true;
+      if (action === 'snooze' && kind !== 'stuck') closed = true;
+    },
+  });
+  const question = make('免费 AI 视频生成工具的使用限制？','question');
+  const tab = make('视频生成','entry'), trigger = make('对话','trigger');
+  const heading = make('下载电脑版');
+  const promo = { ...make(kind === 'fee' ? '下载电脑版 使用完整功能 付费' : '下载电脑版 使用完整功能 下次提醒我'),
+    offsetParent: null, querySelectorAll: (s: string) => s.startsWith('h1') ? [heading] : [make('下载电脑版','download'),make('下次提醒我','snooze')] };
+  const root = { ...make(''), querySelectorAll: (sel: string) => {
+    if (sel.startsWith('textarea')) return [make('')];
+    if (sel.startsWith('[data-testid')) return selected ? [tab] : [];
+    if (sel.startsWith('[data-valid')) return kind === 'menu' ? [trigger] : [];
+    if (sel.includes('video-model') || sel.includes('creation-params')) return selected && kind !== 'missing-controls' ? [make('')] : [];
+    if (sel.startsWith('button')) {
+      if (kind === 'only' || kind === 'menu' || (kind === 'delay' && now < 500)) return [question];
+      if (kind === 'duplicate') return [tab,tab];
+      return kind === 'reverse' ? [tab,question] : [question,tab];
+    }
+    return [];
+  }};
+  const document = {
+    elementFromPoint: () => tab,
+    getElementById: () => opened ? {...make(''),querySelectorAll: () => [make('视频生成','option')]} : null,
+    querySelectorAll: (sel: string) => {
+      if (sel === '#input-engine-container') return [root];
+      if (sel.startsWith('h1')) return [heading];
+      if (sel.startsWith('[role="dialog"]') && !closed &&
+        (['promo','fee','stuck'].includes(kind) || (kind === 'late' && selected))) return [promo];
+      return [];
+    },
+  };
+  const result: EntryReport = await runInNewContext(composerProgram('video',false), {
+    document, window: { getComputedStyle: () => ({ display:'block',visibility:'visible' }) },
+    Date:{now:() => now}, setTimeout: (cb: () => void, delay: number) => { now += delay; cb(); },
+  }, {timeout:1000});
+  return {log,result};
+}
+
+describe('批量入口全程点击轨迹', () => {
+  it.each([
+    ['reverse',['entry'],'ready'],['near',['entry'],'ready'],['delay',['entry'],'ready'],
+    ['only',[],'entry_missing'],['duplicate',[],'ambiguous_entry'],['menu',['trigger','option'],'ready'],
+    ['missing-controls',['entry'],'controls_missing'],['promo',['snooze','entry'],'ready'],
+    ['late',['entry','snooze'],'ready'],['stuck',['snooze'],'promo_stuck'],['fee',[],'unknown_dialog'],
+  ] as const)('%s', async (name,clicks,reason) => {
+    const {log,result} = await layout(name);
+    expect(log).toEqual(clicks);
+    expect(result.reason).toBe(reason);
+    expect(result.ok).toBe(reason === 'ready');
+  });
+});
+
+const accounts = Array.from({length:5},(_,i) => ({id:'account-'+i, name:'测试'+i, platform:'doubao',
+  health:{availability:{state:'ready'},loginState:'ok'}} as Account));
+const csv = '\uFEFFprompt,mode,model,duration,aspect_ratio,account,attachments,depends_on\r\n' +
+  Array.from({length:12},(_,i) => '"测试,\n第'+i+'行",video,seedance-2.0-fast,5s,16:9,'+(i<5 ? accounts[i].name : '')+',样本.png,').join('\r\n');
+function request(text: string, requestId = randomUUID() as string) {
+  return {requestId, csvBase64:Buffer.from(text).toString('base64'),contentSha256:createHash('sha256').update(text).digest('hex'),dryRun:false};
+}
+
+it('真实回环服务 + Repository，12 行、5 账号、并发、3 失败、9 放行、重启和错误输入', async () => {
+  const dir = mkdtempSync(join(tmpdir(),'studio-batch-'));
+  const token = randomUUID();
+  let stored: Task[] = [];
+  const changed = vi.fn();
+  const launch = async () => {
+    const store = new TaskRepository({read:()=>structuredClone(stored),write:(_,data)=>{stored=structuredClone(data); return true;},
+      defaultProjectId:()=> 'p',events:new TaskEventStream(),normalize:normalizeTasks});
+    const service = new TaskService({store,defaultProjectId:()=> 'p'});
+    const batches = new CsvBatches(service,()=>accounts,dir);
+    const server = new LocalControlServer({
+      batches,token,expiresAtMs:Date.now()+60000, listProjects:()=>[{id:'p'},{id:'q'}] as Project[],
+      listAccounts:()=>accounts,listTasks:()=>store.read(),isRendererReady:()=>true,changed,
+      assign:vi.fn(),dispatch:vi.fn(),downloadArtifact:vi.fn(),
+    });
+    const port = await server.start(0);
+    const post = async (path:string,body:unknown,auth=token) => {
+      const response = await fetch('http://127.0.0.1:'+port+'/v1/projects/'+path,{
+        method:'POST',headers:{authorization:'Bearer '+auth},body:JSON.stringify(body),
+      });
+      return await response.json() as {code:string; rows:{assignment:string;taskId:string}[]; armedCount:number;batchId:string;row:number};
+    };
+    return {server,post,service};
+  };
+  let app = await launch();
+  try {
+    const path = 'p/imports/csv', spec = request(csv);
+    expect((await app.post(path,spec,randomUUID())).code).toBe('UNAUTHORIZED');
+    expect((await app.post('x/imports/csv',spec)).code).toBe('PROJECT_NOT_FOUND');
+    expect((await app.post(path,request(csv))).row).toBe(1);
+    writeFileSync(join(dir,'样本.png'),'fixture');
+    expect((await app.post(path,request(csv.replace('样本.png','../样本.png')))).code).toBe('INVALID_ASSET');
+    expect((await app.post(path,{...request(csv),contentSha256:'0'})).code).toBe('DIGEST_MISMATCH');
+    expect((await app.post(path,request('prompt,depends_on\na,3\nb,2'))).code).toBe('INVALID_DEPENDENCY');
+    expect((await app.post(path,{...spec,dryRun:true})).code).toBe('VALIDATED');
+    expect(stored).toHaveLength(0);
+    const [a,b] = await Promise.all([app.post(path,spec),app.post(path,spec)]);
+    expect(a.code).toBe('IMPORTED');
+    expect(a).toEqual(b);
+    expect(JSON.stringify(a)).not.toContain('样本');
+    expect(stored).toHaveLength(12);
+    expect(stored.every(t=>t.executionIntent==='hold')).toBe(true);
+    expect(a.rows.map(r=>r.taskId)).toEqual(stored.map(t=>t.id));
+    expect(a.rows.slice(0,5).map(r=>r.assignment)).toEqual(accounts.map(ac=>ac.id));
+    expect(a.rows.every(r=>!!r.assignment)).toBe(true);
+    expect((await app.post(path,request(csv))).code).toBe('DUPLICATE_BATCH');
+    expect((await app.post(path,{...spec,assignPolicy:'preserve'})).code).toBe('REQUEST_ID_CONFLICT');
+    for (const task of stored.slice(0,3)) app.service.updateStatus({taskId:task.id,status:'fail'});
+    const arm = 'p/batches/'+a.batchId+'/arm', command = {requestId:randomUUID(),expectedCount:12};
+    expect((await app.post(arm.replace('p/','q/'),{...command,requestId:randomUUID()})).code).toBe('BATCH_NOT_FOUND');
+    const [r,s] = await Promise.all([app.post(arm,command),app.post(arm,command)]);
+    expect(r).toEqual(s);
+    expect(r.armedCount).toBe(9);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(stored.filter(t=>t.executionIntent==='armed')).toHaveLength(9);
+    await app.server.stop();
+    app = await launch();
+    expect((await app.post(path,spec)).code).toBe('REUSED');
+    expect((await app.post(arm,command)).armedCount).toBe(0);
+    expect((await app.post(arm,{...command,requestId:randomUUID()})).armedCount).toBe(0);
+    expect(stored).toHaveLength(12);
+    expect(stored.slice(0,3).every(t=>t.status==='fail')).toBe(true);
+  } finally {
+    await app.server.stop();
+    rmSync(join(dir,'样本.png'),{force:true});
+    const {rmdirSync} = await import('node:fs');
+    rmdirSync(dir);
+  }
+});
+
+it('原会话确认后只关联同一轮视频，错运行、重复提示词和普通回答不绑定', async () => {
+  const video = 'https://example.test/video.mp4';
+  const ask = {role:'user',text:'样例提示',videos:[]};
+  const confirm = {role:'assistant',text:'视频生成参数确认',videos:[]};
+  const done = {role:'assistant',text:'你的视频生成好了',videos:[video]};
+  expect(resolveVideoArtifactInTurn([ask,confirm],ask.text).state).toBe('confirmation');
+  expect(resolveVideoArtifactInTurn([ask,confirm,{...ask,text:'确认'},done],ask.text).url).toBe(video);
+  expect(resolveVideoArtifactInTurn([ask,{...ask,text:'新问题'},done],ask.text).url).toBeUndefined();
+  expect(resolveVideoArtifactInTurn([ask,ask,done],ask.text).url).toBeUndefined();
+  expect(resolveVideoArtifactInTurn([ask,{...done,text:'普通回答'}],ask.text).url).toBeUndefined();
+  const conversationUrl = 'https://www.doubao.com/chat/test';
+  const binding = createAcceptedObservationBinding({runId:'run1',accountId:'a',ownerId:'owner',conversationUrl,
+    acceptedAt:new Date().toISOString(),mode:'video',evidence:{generationStarted:true,promptPublished:true,inputCleared:true,messageCount:1}});
+  const t = {id:'t',projectId:'p',batchId:'b',assignedAccountId:'a',mode:'video',status:'waiting_generation_confirmation',
+    runtime:{runId:'run1',conversationUrl,acceptanceObservation:binding}} as Task;
+  const cmd = {commandId:'one',requestId:'request-1',taskId:'t',projectId:'p',batchId:'b',action:'reconcile' as const,runId:'run1'};
+  const deps = {readTasks:async()=>[t],start:vi.fn(),retry:vi.fn(),getLastError:vi.fn(),updateStatus:vi.fn(),abortActive:vi.fn(),reconcile:vi.fn(()=>true)};
+  expect((await handleControlCommand({...cmd,runId:'other'},deps)).code).toBe('RUN_MISMATCH');
+  expect((await handleControlCommand(cmd,deps)).code).toBe('OBSERVING');
+  t.status = 'done';
+  expect((await handleControlCommand(cmd,deps)).code).toBe('ALREADY_COMPLETED');
+  expect(deps.reconcile).toHaveBeenCalledTimes(1);
+  expect(deps.start).not.toHaveBeenCalled();
+  expect(deps.retry).not.toHaveBeenCalled();
+});
+
+it('跨项目观察在重启后沿用原运行，禁止错账号、错会话和重复登记', () => {
+  const now = new Date().toISOString();
+  const conversationUrl = 'https://www.doubao.com/chat/original';
+  const expectedObservation = {accountId:'a',runId:'run',conversationUrl};
+  const observation = createAcceptedObservationBinding({...expectedObservation,ownerId:'o',mode:'video',acceptedAt:now,
+    evidence:{generationStarted:true,promptPublished:true,inputCleared:true,messageCount:2}});
+  let saved: Task[] = [{id:'t',projectId:'other',assignedAccountId:'a',mode:'video',status:'generating',prompt:'fixture',outputs:[],
+    result:null,createdAt:now,updatedAt:now,runtime:{runId:'run',attempt:1,stage:'generating',message:'',startedAt:now,stageStartedAt:now,
+      lastHeartbeatAt:now,submittedAt:now,conversationUrl,acceptanceObservation:observation,input:{prompt:'fixture',mode:'video',attachments:[]}}}];
+  const restart = (): TaskService => new TaskService({defaultProjectId:()=> 'p',store:{
+    read:()=>normalizeTasks(saved,'p').data,replace:data=>{saved=structuredClone(data);return true;},
+  }});
+  const service = restart();
+  expect(service.recoverInterruptedTasks().success).toBe(true);
+  expect(saved[0].status).toBe('manual_submission_observing');
+  const done = {taskId:'t',status:'done' as const,outputs:['https://example.test/video.mp4'],expectedObservation};
+  for (const change of [{runId:'different'},{accountId:'different'},{conversationUrl:conversationUrl+'2'}]) {
+    expect(service.updateStatus({...done,expectedObservation:{...expectedObservation,...change}}).success).toBe(false);
+  }
+  expect(service.assign({taskId:'t',accountId:'other'}).success).toBe(false);
+  expect(service.updateStatus(done).success).toBe(true);
+  expect(restart().updateStatus(done).success).toBe(false);
+  expect(saved[0].artifacts).toHaveLength(1);
+  expect(saved[0].artifacts?.[0]).toMatchObject({runId:'run',conversationUrl});
+  expect(saved[0].runtime?.acceptanceObservation?.outcome).toBe('completed');
+});
+
+it('旧手工批次同内容、无摘要也拒绝追加，账号重名、无额度和 Dola 不自动启动', () => {
+  let saved: Task[] = [];
+  const service = new TaskService({defaultProjectId:()=> 'p',store:{read:()=>structuredClone(saved),replace:data=>{saved=data;return true;}}});
+  const ab = [...accounts,{...accounts[0],id:'other'},{...accounts[1],id:'dola',platform:'dola' as const}];
+  ab[2] = {...ab[2],seedanceQuota:{date:'today',usedUnits:6,estimatedTotalUnits:6,exhausted:true,updatedAt:new Date().toISOString()}};
+  const batches = new CsvBatches(service,()=>ab,tmpdir());
+  const text = 'prompt,mode,account\nfoo,video,account-2\nbar,video,dola';
+  expect(batches.import('p',request('prompt,mode,account\nfoo,video,测试0')).rows?.[0].reason).toBe('AMBIGUOUS_ACCOUNT');
+  expect(saved.length).toBe(0);
+  const before = service.importCsv({text,accounts:ab});
+  expect(before.success).toBe(true);
+  expect(batches.import('p',request(text)).code).toBe('DUPLICATE_BATCH');
+  const result = batches.arm('p',String(saved[0].batchId),{requestId:randomUUID(),expectedCount:2});
+  expect(result.armedCount).toBe(0);
+  expect(result.rows?.map(r=>r.reason)).toEqual(['QUOTA_UNAVAILABLE','EXPLICIT_START_REQUIRED']);
+});
