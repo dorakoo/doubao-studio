@@ -3710,6 +3710,50 @@ export function isVideoCompositeControlText(text: string): boolean {
   return /^(?:自动|[0-9]+:[0-9]+)\s*·\s*[0-9]+s$/.test(text.replace(/\s+/g, ' ').trim());
 }
 
+/** 菜单可能盖住编辑器。只收起已选定参数、由当前编辑区按钮控制的时长菜单。 */
+export async function closeVideoParamsMenu(
+  webview: WebviewHandle, expected: string, seconds: number,
+): Promise<boolean> {
+  type State = 'closed' | 'owned' | 'blocked';
+  const inspect = (focus: boolean): Promise<State> => safeExecuteJS<State>(webview, `
+    (function () {
+      const visible = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden' &&
+        !e.closest('[hidden],[inert],[aria-hidden="true"]');
+      const all = (selector, scope = document) => [...scope.querySelectorAll(selector)].filter(visible);
+      const roots = all('#input-engine-container');
+      if (roots.length !== 1 || all('[role="dialog"],dialog,[aria-modal="true"],[role="alertdialog"]').length) return 'blocked';
+      const triggers = all('[data-creation-params-panel-id]', roots[0]);
+      if (triggers.length !== 1) return 'blocked';
+      const trigger = triggers[0];
+      if (trigger.innerText.replace(/\\s+/g, ' ').trim() !== ${JSON.stringify(expected)}) return 'blocked';
+      const sliders = all('[role="slider"]');
+      const id = trigger.getAttribute('aria-controls');
+      const menu = id && document.getElementById(id);
+      if (trigger.getAttribute('aria-expanded') !== 'true') {
+        return !sliders.length && !(menu && visible(menu)) ? 'closed' : 'blocked';
+      }
+      if (!menu || !visible(menu) || menu.getAttribute('role') !== 'menu' ||
+          sliders.length !== 1 || !menu.contains(sliders[0])) return 'blocked';
+      const slider = sliders[0];
+      if (slider.getAttribute('aria-valuemin') !== '0' || slider.getAttribute('aria-valuemax') !== '11' ||
+          slider.getAttribute('aria-valuenow') !== ${JSON.stringify(String(seconds - 4))}) return 'blocked';
+      if (${focus} && menu.contains(document.activeElement) && !slider.contains(document.activeElement)) slider.focus();
+      return slider.contains(document.activeElement) ? 'owned' : 'blocked';
+    })()
+  `, 3000, 'inspect_video_params_menu');
+  try {
+    const state = await inspect(true);
+    if (state === 'closed') return true;
+    if (state !== 'owned' || !webview.sendInputEvent) return false;
+    webview.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    webview.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    return await pollUntilReady(async (): Promise<boolean> => (await inspect(false)) === 'closed',
+      { timeoutMs: 1500, intervalMs: 100 });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 豆包 2026-08 创作页适配器。
  * 只点击用户已经看得见的页面控件；每次点击后的页面回读都是提交前置条件。
@@ -3996,6 +4040,12 @@ async function configureVideoOptionsV2(
     })()
   `, 'verify_video_composite_before_slider');
   const verifyFinalStableReadback = async (): Promise<void> => {
+    if (!await closeVideoParamsMenu(webview, expectedComposite, durationSeconds)) {
+      throw new VideoControlReadinessError('submission_controls', {
+        ready: false, failureStage: 'submission_controls', missingControl: 'duration_control',
+        attempts: 1, elapsedMs: 0, pageStructureVersion: 'video-params-menu-blocked',
+      });
+    }
     const finalResult = await waitForVideoControlReadiness(async () => ({
       modelReady: await verifyModel().catch(() => false),
       aspectRatioReady: await isCompositeAlreadyConfigured().catch(() => false),

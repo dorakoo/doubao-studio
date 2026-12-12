@@ -12,6 +12,7 @@ import { normalizeTasks } from '../../main/utils/persistenceNormalization';
 import { LocalControlServer } from '../../main/control/LocalControlServer';
 import { CsvBatches } from '../../main/control/CsvBatches';
 import { composerProgram, type EntryReport } from '../../src/utils/composerEntry';
+import { closeVideoParamsMenu, type WebviewHandle } from '../../src/utils/doubaoBridge';
 import { resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
 import { handleControlCommand } from '../../src/control/handleControlCommand';
 import { createAcceptedObservationBinding } from '../../src/utils/acceptedObservation';
@@ -117,6 +118,48 @@ describe('批量入口全程点击轨迹', () => {
     const {log,result} = await layout('badge-nested',true);
     expect(log).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+});
+
+describe('视频时长菜单收起', () => {
+  it.each([
+    ['owned',true,2], ['closed',true,0], ['foreign',false,0], ['unfocused',false,0],
+    ['wrong-duration',false,0], ['dialog',false,0], ['changed-after-close',false,2],
+  ] as const)('%s', async (kind,ok,count) => {
+    let open = kind !== 'closed';
+    const keys: string[] = [];
+    const element = { getClientRects: (): number[] => [1], closest: (): null => null };
+    const slider = {
+      ...element, focus: (): void => {}, contains: (): boolean => kind !== 'unfocused',
+      getAttribute: (key: string): string | undefined => ({
+        'aria-valuemin':'0', 'aria-valuemax':'11', 'aria-valuenow':kind === 'wrong-duration' ? '6' : '2',
+      } as Record<string,string>)[key],
+    };
+    const menu = {...element, getAttribute: (): string => 'menu', contains: (): boolean => kind !== 'foreign'};
+    const trigger = {
+      ...element, get innerText(): string { return !open && kind === 'changed-after-close' ? '自动 · 10s' : '16:9 · 6s'; },
+      getAttribute: (key: string): string => key === 'aria-expanded' ? String(open) : 'params',
+    };
+    const root = {...element, querySelectorAll: (): unknown[] => [trigger]};
+    const document = {
+      getElementById: (id: string): unknown => open && id === 'params' ? menu : null,
+      querySelectorAll: (sel: string): unknown[] => {
+        if (sel === '#input-engine-container') return [root];
+        if (sel === '[role="slider"]') return open ? [slider] : [];
+        return kind === 'dialog' ? [element] : [];
+      },
+    };
+    const webview: WebviewHandle = {
+      executeJavaScript: async (code: string): Promise<unknown> =>
+        runInNewContext(code,{document,getComputedStyle: (): object => ({visibility:'visible'})}),
+      getURL: (): string => '', loadURL: (): void => {},
+      sendInputEvent: (event: Parameters<NonNullable<WebviewHandle['sendInputEvent']>>[0]): void => {
+        if ('keyCode' in event) keys.push(event.type + ':' + event.keyCode);
+        if (event.type === 'keyUp') open = false;
+      },
+    };
+    expect(await closeVideoParamsMenu(webview,'16:9 · 6s',6)).toBe(ok);
+    expect(keys).toEqual(count ? ['keyDown:Escape','keyUp:Escape'] : []);
   });
 });
 
