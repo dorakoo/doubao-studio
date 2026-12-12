@@ -9,8 +9,11 @@ async function main() {
   const {values:v,positionals:[action]} = parseArgs({options,allowPositionals:true});
   const preview = existsSync(new URL('./豆包工作室-批量验收.exe',import.meta.url));
   const freeFast = existsSync(new URL('./豆包工作室-Fast免费验收.exe',import.meta.url));
-  // 验收包缺失主程序或混放多版本时，不能回退连接正式队列。
-  if ((preview && freeFast) || (!preview && !freeFast && existsSync(new URL('./resources/app.asar',import.meta.url)))) throw Error();
+  const installed = existsSync(new URL('./豆包工作室.exe',import.meta.url));
+  const packaged = existsSync(new URL('./resources/app.asar',import.meta.url));
+  // 安装包只能按唯一的程序身份连接。仅仓库脚本允许在没有相邻程序时使用默认目录。
+  const programs = [preview,freeFast,installed].filter(Boolean).length;
+  if (programs !== (packaged ? 1 : 0) || (installed && !existsSync(new URL('./LOCAL_FAST.md',import.meta.url)))) throw Error();
   const profile = freeFast ? 'doubao-studio-free-fast' : preview ? 'doubao-studio-batch-preview' : 'doubao-studio-desktop';
   const dir = v.control || join(process.env.APPDATA,profile,'DoubaoStudioControl');
   const info = JSON.parse(readFileSync(join(dir,'control-info.json'),'utf8'));

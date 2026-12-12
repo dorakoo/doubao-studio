@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { request } from 'http';
+import { execFile } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { Account, Project, Task } from '@doubao-studio/contracts';
 import { LocalControlServer } from '../../main/control/LocalControlServer';
 import type { ControlCommandResult } from '../../main/control/controlTypes';
@@ -47,6 +52,32 @@ describe('LocalControlServer', () => {
   }
 
   const auth = { authorization: `Bearer ${token}` };
+
+  it('正式包 Agent 识别本机安装，缺失程序或混放独立包时不连接正式队列', async () => {
+    const { port, dispatch } = await start();
+    const dir = mkdtempSync(join(tmpdir(), 'studio-packaged-agent-'));
+    try {
+      const control = join(dir,'doubao-studio-desktop','DoubaoStudioControl');
+      mkdirSync(control,{recursive:true});
+      mkdirSync(join(dir,'resources'));
+      writeFileSync(join(dir,'resources','app.asar'),'');
+      writeFileSync(join(control,'control-info.json'),JSON.stringify({pid:process.pid,address:'127.0.0.1',port}));
+      writeFileSync(join(control,'control-token'),token);
+      const script = join(dir,'studio-agent.mjs');
+      copyFileSync('scripts/studio-agent.mjs',script);
+      const health = (): Promise<string> => promisify(execFile)(process.execPath,[script,'health'],
+        {env:{APPDATA:dir},encoding:'utf8',windowsHide:true}).then(res=>res.stdout);
+      await expect(health()).rejects.toMatchObject({code:1});
+      writeFileSync(join(dir,'豆包工作室.exe'),'');
+      writeFileSync(join(dir,'LOCAL_FAST.md'),'');
+      expect(JSON.parse(await health())).toMatchObject({ready:true,pid:process.pid});
+      writeFileSync(join(dir,'豆包工作室-Fast免费验收.exe'),'');
+      await expect(health()).rejects.toMatchObject({code:1});
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir,{recursive:true,force:true});
+    }
+  });
 
   it('默认仅绑定 IPv4 loopback 且健康响应不泄露认证数据', async () => {
     const { base } = await start();
