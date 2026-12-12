@@ -686,6 +686,17 @@ export class TaskService {
     if (!task) return { success: false, error: '任务不存在' };
 
     const timestamp = this.now();
+    const claim = params.runtime?.generationReplyIntentAt;
+    if (claim !== undefined) {
+      const run = task.runtime, binding = run?.acceptanceObservation;
+      if (!claim || !Number.isFinite(Date.parse(claim)) || !run?.submittedAt || !run.generationConfirmation ||
+          run.generationReplyIntentAt || run.runId !== params.runtime?.runId || !run.estimatedQuotaUnits ||
+          !binding || binding.outcome !== 'observing' || binding.runId !== run.runId ||
+          binding.accountId !== task.assignedAccountId || binding.conversationUrl !== run.conversationUrl ||
+          task.status !== 'waiting_generation_confirmation' || task.outputs.length || task.artifacts?.length) {
+        return { success:false, error:'生成确认已登记或原任务状态不匹配' };
+      }
+    }
 
     if (params.executionIntent) task.executionIntent = params.executionIntent;
     if (params.status) task.status = params.status;
@@ -729,6 +740,11 @@ export class TaskService {
 
     task.updatedAt = timestamp;
     if (!this.persist(tasks)) return { success: false, error: WRITE_ERROR };
+    if (claim) {
+      const saved = this.readPersistedTask(task.id);
+      if (saved?.runtime?.generationReplyIntentAt !== claim || saved.runtime.runId !== params.runtime?.runId ||
+          saved.status !== 'waiting_generation_confirmation') return {success:false,error:'确认意图回读失败'};
+    }
     // 写入后回读确认：写盘已发生，服务端无法回滚，漂移时必须如实返回权威回读状态。
     if (!this.readBackMatches(params.taskId, this.buildRuntimeVerification(params))) {
       const authoritative = this.readPersistedTask(params.taskId);

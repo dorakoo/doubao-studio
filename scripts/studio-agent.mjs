@@ -57,7 +57,7 @@ async function main() {
   if (action === 'query') return call(tasks+(v.task ? '/'+id(v.task) : ''));
   if (action === 'artifacts') return call(tasks+'/'+id(v.task)+'/artifacts');
   if (action === 'download') return call(tasks+'/'+id(v.task)+'/artifacts/'+id(v.artifact)+'/download',{requestId:id(v.request)});
-  if (action === 'reconcile') return call(tasks+'/'+id(v.task)+'/reconcile',{requestId:id(v.request),runId:id(v.run)});
+  if (action === 'reconcile' || action === 'confirm-generation') return call(tasks+'/'+id(v.task)+'/'+action,{requestId:id(v.request),runId:id(v.run)});
   throw Error();
 }
 main().then(result => { if (result) console.log(JSON.stringify(result)); }).catch(() => {

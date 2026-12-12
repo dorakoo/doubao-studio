@@ -13,7 +13,8 @@ import { LocalControlServer } from '../../main/control/LocalControlServer';
 import { CsvBatches } from '../../main/control/CsvBatches';
 import { composerProgram, type EntryReport } from '../../src/utils/composerEntry';
 import { closeVideoParamsMenu, type WebviewHandle } from '../../src/utils/doubaoBridge';
-import { resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
+import { observeBoundTurn, resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
+import { eligibleGenerationReply } from '../../src/utils/generationReply';
 import { classifyGenerationConfirmationText, samePendingConfirmation } from '../../src/utils/generationConfirmation';
 import { handleControlCommand } from '../../src/control/handleControlCommand';
 import { createAcceptedObservationBinding } from '../../src/utils/acceptedObservation';
@@ -245,6 +246,43 @@ it('真实回环服务 + Repository，12 行、5 账号、并发、3 失败、9 
   }
 });
 
+it('720p 参数尾、人工确认和自动确认均绑定原轮次，不能跨下一轮收片', () => {
+  const ask = {role:'user',text:'生成视频：原文，16:9，6s，720p',videos:[]};
+  const card = {role:'assistant',text:'视频生成参数确认 Seedance 2.0 Fast 时长：6秒 比例：16:9 确认后开始生成视频',videos:[]};
+  const done = {role:'assistant',text:'你的视频生成好了',videos:['https://example.test/result.mp4']};
+  const reply = {role:'user',text:'确认',videos:[]};
+  const bound = [ask,card,reply,done];
+  expect(resolveVideoArtifactInTurn(bound,'原文','6s','16:9').url).toBe(done.videos[0]);
+  expect(resolveVideoArtifactInTurn(bound,'原文','4s','16:9').state).toBe('unknown');
+  expect(resolveVideoArtifactInTurn(bound,'原文','6s','9:16').state).toBe('unknown');
+  expect(resolveVideoArtifactInTurn([{...ask,text:ask.text+'改稿'},card,reply,done],'原文','6s','16:9').url).toBeUndefined();
+  expect(resolveVideoArtifactInTurn([ask,card,reply,{...reply,text:'另一个视频'},done],'原文','6s','16:9').url).toBeUndefined();
+  const now = new Date().toISOString(), conversationUrl='https://www.doubao.com/chat/test';
+  const observation = createAcceptedObservationBinding({runId:'run',accountId:'a',conversationUrl,ownerId:'o',mode:'video',acceptedAt:now,
+    evidence:{generationStarted:true,promptPublished:true,inputCleared:true,messageCount:2}});
+  const t: Task = {id:'t',assignedAccountId:'a',mode:'video',status:'waiting_generation_confirmation',prompt:'原文',outputs:[],
+    projectId:'p',result:null,createdAt:now,updatedAt:now,runtime:{runId:'run',attempt:1,stage:'waiting_generation_confirmation',message:'',startedAt:now,
+      stageStartedAt:now,lastHeartbeatAt:now,submittedAt:now,estimatedQuotaUnits:2,conversationUrl,acceptanceObservation:observation,
+      generationConfirmation:{detectedAt:now,marker:'parameter_confirmation',model:'Seedance 2.0 Fast',duration:'6秒',aspectRatio:'16:9'},
+      input:{prompt:'原文',mode:'video',attachments:[],videoConfig:{model:'seedance-2.0-fast',duration:'6s',aspectRatio:'16:9'}}}};
+  expect(eligibleGenerationReply(t,[ask,card])).toBe(true);
+  expect(eligibleGenerationReply(t,[ask,{...card,videoCards:1}])).toBe(false);
+  for (const extra of ['需付费','额度不足','需要素材授权','升级会员','Mini']) {
+    expect(eligibleGenerationReply(t,[ask,{...card,text:card.text+extra}])).toBe(false);
+  }
+  expect(eligibleGenerationReply(t,[ask,card,reply])).toBe(false);
+  expect(eligibleGenerationReply(t,[ask,card,reply,card])).toBe(false);
+  let saved=[structuredClone(t)];
+  const restart = (): TaskService => new TaskService({defaultProjectId:()=> 'p',store:{
+    read:()=>normalizeTasks(saved,'p').data,replace:data=>{saved=structuredClone(data);return true;},
+  }});
+  const claim={runId:'run',generationReplyIntentAt:now};
+  expect(restart().updateRuntime({taskId:'t',runtime:{...claim,runId:'wrong'}}).success).toBe(false);
+  expect(restart().updateRuntime({taskId:'t',runtime:claim}).success).toBe(true);
+  expect(restart().updateRuntime({taskId:'t',runtime:claim}).success).toBe(false);
+  expect(eligibleGenerationReply(saved[0],[ask,card])).toBe(false);
+});
+
 it('独立参数卡只延续同模型、时长和比例的确认等待', () => {
   const card = classifyGenerationConfirmationText('视频生成参数确认 Seedance 2.0 Fast 时长：6 秒 比例：16:9');
   expect(samePendingConfirmation(card,{...card,duration:'6s'})).toBe(true);
@@ -253,6 +291,53 @@ it('独立参数卡只延续同模型、时长和比例的确认等待', () => {
   expect(samePendingConfirmation(card,{...card,duration:'15s'})).toBe(false);
   expect(samePendingConfirmation(card,{...card,aspectRatio:undefined})).toBe(false);
   expect(samePendingConfirmation(undefined,card)).toBe(false);
+});
+
+it('原回复只显示封面时只悬停唯一卡片，延后回读，不用画布或其他回复的视频', async () => {
+  const conversation = 'https://www.doubao.com/chat/test';
+  const media = 'https://example.test/original.mp4';
+  const events: string[] = [];
+  const card = {
+    getClientRects: () => [1], closest: () => null, querySelector: () => null,
+    dispatchEvent: (e: Event): void => { events.push(e.type); },
+  };
+  const row = (innerText: string, user: boolean, cover = false) => ({
+    innerText, getClientRects: () => [1], closest: () => null, matches: () => user, querySelector: () => null,
+    querySelectorAll: (selector: string) => {
+      if (!cover) return [];
+      if (selector.includes('block-video-')) return [card];
+      return events.includes('mouseover') ? [{currentSrc:'blob:preview',src:media,querySelector:()=>null}] : [];
+    },
+  });
+  const nodes = [row('生成视频：原文，16:9，6s，720p',true), row('视频生成参数确认',false),
+    row('确认',true),row('本次生成将消耗每日免费额度',false), row('你的视频生成好了。',false,true)];
+  const page = { location:{href:conversation}, document:{querySelectorAll:()=>nodes}, MouseEvent:Event, PointerEvent:Event };
+  let changed = false;
+  const view = {getURL:()=>conversation,executeJavaScript:async (program: string): Promise<unknown> => {
+    if (changed && program.includes('dispatchEvent')) nodes.push(row('其他问题',true));
+    return runInNewContext(program,page);
+  }} as unknown as WebviewHandle;
+  const task = {prompt:'原文',videoConfig:{duration:'6s',aspectRatio:'16:9'}} as Task;
+  const observe = (owned: boolean) => observeBoundTurn(view,task,conversation,()=>owned);
+  expect((await observe(false)).url).toBeUndefined();
+  expect(events).toEqual([]);
+  expect((await observe(true)).state).toBe('unknown');
+  expect(events).toEqual(['pointerover','mouseover']);
+  expect((await observe(true)).url).toBe(media);
+  events.length = 0;
+  changed = true;
+  expect((await observe(true)).url).toBeUndefined();
+  expect(events).toEqual([]);
+});
+
+it('多个封面、后续问题或重复确认不触发预览', () => {
+  const ask = {role:'user',text:'测试',videos:[]};
+  const done = {role:'assistant',text:'视频生成好了',videos:[],videoCards:1};
+  const multi = {...done,videoCards:2,videos:['https://example.test/one.mp4']};
+  for (const turns of [[ask,multi],[ask,done,done],[ask,done,{...ask,text:'新问题'}],
+    [ask,{...done,text:'视频生成参数确认',videoCards:0},{...ask,text:'确认'},{...ask,text:'确认'},done]]) {
+    expect(resolveVideoArtifactInTurn(turns,'测试')).toEqual({state:'unknown'});
+  }
 });
 
 it('原会话确认后只关联同一轮视频，错运行、重复提示词和普通回答不绑定', async () => {
@@ -274,9 +359,16 @@ it('原会话确认后只关联同一轮视频，错运行、重复提示词和�
   const deps = {readTasks:async()=>[t],start:vi.fn(),retry:vi.fn(),getLastError:vi.fn(),updateStatus:vi.fn(),abortActive:vi.fn(),reconcile:vi.fn(()=>true)};
   expect((await handleControlCommand({...cmd,runId:'other'},deps)).code).toBe('RUN_MISMATCH');
   expect((await handleControlCommand(cmd,deps)).code).toBe('OBSERVING');
+  const confirmCmd = {...cmd,action:'confirm-generation' as const};
+  expect((await handleControlCommand(confirmCmd,deps)).code).toBe('MANUAL_REVIEW_REQUIRED');
+  Object.assign(t.runtime!,{generationConfirmation:{},estimatedQuotaUnits:2});
+  expect((await handleControlCommand(confirmCmd,deps)).code).toBe('CHECKING_CONFIRMATION');
+  expect(deps.reconcile).toHaveBeenLastCalledWith('t','run1',true);
+  t.runtime!.generationReplyIntentAt = new Date().toISOString();
+  expect((await handleControlCommand(confirmCmd,deps)).code).toBe('MANUAL_REVIEW_REQUIRED');
   t.status = 'done';
   expect((await handleControlCommand(cmd,deps)).code).toBe('ALREADY_COMPLETED');
-  expect(deps.reconcile).toHaveBeenCalledTimes(1);
+  expect(deps.reconcile).toHaveBeenCalledTimes(2);
   expect(deps.start).not.toHaveBeenCalled();
   expect(deps.retry).not.toHaveBeenCalled();
 });

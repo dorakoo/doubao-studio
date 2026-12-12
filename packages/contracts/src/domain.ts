@@ -134,6 +134,9 @@ export interface TaskRunSnapshot {
   submittedAt?: string;
   /** 该运行走发送前本地预占，恢复观察时不能再记一次。 */
   estimatedQuotaUnits?: number;
+  /** 生成参数回复与初次发送分别记账。同一运行最多一条自动确认。 */
+  generationReplyIntentAt?: string;
+  generationReplyObservedAt?: string;
   provider?: AccountPlatform;
   conversationUrl?: string;
   /** 平台明确受理后的可恢复观察绑定；不包含提示词、素材路径或账号凭据。 */

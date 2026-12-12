@@ -100,6 +100,10 @@ function sanitizeTask(task: Task): Record<string, unknown> {
     stage: task.runtime?.stage,
     attempt: task.runtime?.attempt,
     estimatedQuotaUnits: task.runtime?.estimatedQuotaUnits,
+    attachmentCount: task.attachments?.length ?? 0,
+    runAttachmentCount: task.runtime?.input?.attachments?.length,
+    generationReply: task.runtime?.generationReplyObservedAt ? 'observed' :
+      task.runtime?.generationReplyIntentAt ? 'intent_recorded' : undefined,
     errorCode: task.errorInfo?.code,
     entryTrace: /^composer:[a-z_]+:\d+(?::(?:entry|promo|trigger|option))*$/.test(task.runtime?.controlReadiness?.entryTrace || '')
       ? task.runtime?.controlReadiness?.entryTrace : undefined,
@@ -439,7 +443,7 @@ export class LocalControlServer {
         return;
       }
       const action = parts[7] as ControlTaskAction;
-      if (req.method !== 'POST' || parts.length !== 8 || !['start', 'pause', 'cancel', 'retry', 'reconcile'].includes(action)) {
+      if (req.method !== 'POST' || parts.length !== 8 || !['start', 'pause', 'cancel', 'retry', 'reconcile', 'confirm-generation'].includes(action)) {
         send(res, 404, { ok: false, code: 'NOT_FOUND' });
         return;
       }
@@ -450,12 +454,12 @@ export class LocalControlServer {
         return;
       }
       const runId = typeof body.runId === 'string' ? body.runId : undefined;
-      if (action === 'reconcile' && (!runId || !SAFE_ID.test(runId) || Object.keys(body).some(k => !['requestId','runId'].includes(k)))) {
+      if ((action === 'reconcile' || action === 'confirm-generation') && (!runId || !SAFE_ID.test(runId) || Object.keys(body).some(k => !['requestId','runId'].includes(k)))) {
         send(res,400,{ok:false,code:'RUN_ID_REQUIRED'});
         return;
       }
       const fingerprint = createHash('sha256').update(`${runId || ''}\n${action}\n${projectId}\n${batchId}\n${taskId}`).digest('hex');
-      const completed = await this.executeIdempotent(requestId, fingerprint, () => this.deps.dispatch({ requestId, action, projectId, batchId, taskId, ...(action === 'reconcile' ? { runId } : {}) }).then((result) => {
+      const completed = await this.executeIdempotent(requestId, fingerprint, () => this.deps.dispatch({ requestId, action, projectId, batchId, taskId, ...((action === 'reconcile' || action === 'confirm-generation') ? { runId } : {}) }).then((result) => {
         const unavailable = result.code === 'RENDERER_UNAVAILABLE' || result.code === 'RENDERER_NOT_READY';
         const status = result.ok ? 202 : unavailable ? 503 : 409;
         return {

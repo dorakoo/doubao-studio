@@ -91,8 +91,8 @@ const App: React.FC = () => {
     const unsubscribe = window.electronAPI.control.onCommand(async (command) => {
       const response = await handleControlCommand(command, {
         readTasks: () => syncControlTasks([command.taskId], false),
-        reconcile: (taskId, runId) => {
-          const signal = new CustomEvent('reconcile-task-submission', { cancelable: true, detail: { taskId, runId } });
+        reconcile: (taskId, runId, confirmGeneration) => {
+          const signal = new CustomEvent('reconcile-task-submission', { cancelable: true, detail: { taskId, runId, confirmGeneration } });
           return !window.dispatchEvent(signal);
         },
         start: (taskId) => useTaskStore.getState().startAutomation(taskId),

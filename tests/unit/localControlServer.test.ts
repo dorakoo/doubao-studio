@@ -100,6 +100,7 @@ describe('LocalControlServer', () => {
     const text = await response.text();
     expect(response.status).toBe(200);
     expect(text).toContain('"id":"task-1"');
+    expect(JSON.parse(text).task.attachmentCount).toBe(1);
     expect(text).not.toContain(task.prompt);
     expect(text).not.toContain('reference.png');
     expect(text).not.toContain('video.mp4');

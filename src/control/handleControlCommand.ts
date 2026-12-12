@@ -7,7 +7,7 @@ export interface RendererControlCommand {
   commandId: string;
   requestId: string;
   runId?: string;
-  action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
+  action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile' | 'confirm-generation';
   projectId: string;
   batchId: string;
   taskId: string;
@@ -21,7 +21,7 @@ export interface RendererControlResult {
 }
 
 export interface RendererControlDependencies {
-  reconcile?: (taskId: string, runId: string) => boolean;
+  reconcile?: (taskId: string, runId: string, confirmGeneration?: boolean) => boolean;
   readTasks: () => Promise<Task[]>;
   start: (taskId: string) => Promise<boolean>;
   retry: (taskId: string) => Promise<boolean>;
@@ -58,6 +58,14 @@ function startObservation(command: RendererControlCommand, task: Task, deps: Ren
   if (task.mode !== 'video' || !accountId || !requiresSubmissionReconciliation(task) ||
       !binding || binding.accountId !== accountId || binding.expectedArtifact.runId !== command.runId ||
       !resolveTaskConversationTarget(task).ok) return result(command.commandId,false,'MANUAL_REVIEW_REQUIRED');
+  if (command.action === 'confirm-generation') {
+    if (run.generationReplyIntentAt || !run.generationConfirmation || !run.estimatedQuotaUnits ||
+        !['paused','waiting_generation_confirmation'].includes(task.status) || run.provider === 'dola') {
+      return result(command.commandId,false,'MANUAL_REVIEW_REQUIRED');
+    }
+    const checking = !!deps.reconcile?.(task.id,command.runId,true);
+    return result(command.commandId,checking,checking ? 'CHECKING_CONFIRMATION' : 'OBSERVATION_UNAVAILABLE',checking);
+  }
   const accepted = !!deps.reconcile?.(task.id,command.runId);
   return result(command.commandId,accepted,accepted ? 'OBSERVING' : 'OBSERVATION_UNAVAILABLE',accepted);
 }
@@ -76,7 +84,7 @@ export async function handleControlCommand(
       return result(command.commandId, false, 'BATCH_TASK_MISMATCH');
     }
 
-    if (command.action === 'reconcile') return startObservation(command,task,deps);
+    if (command.action === 'reconcile' || command.action === 'confirm-generation') return startObservation(command,task,deps);
     if (command.action === 'start') {
       if (requiresSubmissionReconciliation(task) || task.runtime?.submittedAt) return result(command.commandId,false,'MANUAL_REVIEW_REQUIRED');
       const ok = await deps.start(task.id);

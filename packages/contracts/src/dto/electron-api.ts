@@ -86,7 +86,7 @@ export interface ElectronAPI {
       commandId: string;
       requestId: string;
       runId?: string;
-      action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
+      action: 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile' | 'confirm-generation';
       projectId: string;
       batchId: string;
       taskId: string;

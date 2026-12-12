@@ -1,4 +1,4 @@
-export type ControlTaskAction = 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile';
+export type ControlTaskAction = 'start' | 'pause' | 'cancel' | 'retry' | 'reconcile' | 'confirm-generation';
 
 export interface ControlTaskCommand {
   commandId: string;

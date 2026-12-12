@@ -52,6 +52,7 @@ import {
   dismissKnownDesktopDownloadPromotion,
 } from '../utils/doubaoBridge';
 import { observeBoundTurn } from '../utils/turnObservation';
+import { replyToGenerationCard } from '../utils/generationReply';
 import type { VideoArtifactResolution } from '../utils/videoArtifactResolver';
 import {
   canAttemptSubmission,
@@ -152,10 +153,10 @@ class AccountAvailabilityPauseError extends Error {
   }
 }
 
-/** 平台已收到提示词但要求用户确认参数；永久禁止自动回复确认或重发。 */
+/** 平台已收到提示词。参数确认交由绑定原运行的观察器处理，不重发提示词。 */
 class GenerationConfirmationPauseError extends Error {
   constructor(readonly evidence: GenerationConfirmationEvidence) {
-    super('平台正在等待视频生成参数确认；请在原豆包会话中人工确认，系统不会代答或重复发送');
+    super('平台正在等待视频生成参数确认，正在核对原会话');
     this.name = 'GenerationConfirmationPauseError';
   }
 }
@@ -494,9 +495,12 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
 
     const handleSubmissionReconcile = async (event: Event): Promise<void> => {
+      const confirmGeneration = (event as CustomEvent<{confirmGeneration?:boolean}>).detail?.confirmGeneration === true;
+      if (confirmGeneration && !FREE_FAST_ONLY) return;
       const taskId = (event as CustomEvent<{ taskId: string }>).detail?.taskId;
       if (!taskId) return;
       if (submissionReconcileRef.current.has(taskId)) {
+        if (confirmGeneration) return;
         const expected = (event as CustomEvent<{runId?: string}>).detail?.runId;
         if (expected && useTaskStore.getState().tasks.some(t => t.id === taskId && t.runtime?.runId === expected)) event.preventDefault();
         return;
@@ -568,12 +572,14 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
           });
           if (!renewedOk) throw new Error('观察租约续期失败');
         }
-        // 导航预检完成后只读取原会话；不注入、不点击发送、不创建新对话。
+        // 默认只读。Fast 专版新任务或指定运行的确认请求才可回复一次固定文本。
         const conversationUrl = conversationTarget.url;
         const deadline = Date.now() + 15 * 60_000;
         let outputs: string[] = [];
         let stage = task.status;
         let misses = 0;
+        let canReply = confirmGeneration;
+        let previewRequested = false;
         let renewAt = Date.now() + 30_000;
         while (Date.now() < deadline) {
           if (!stillOwned() || observationController.signal.aborted) return;
@@ -588,7 +594,9 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             renewAt = Date.now() + 30_000;
           }
           if (!isSameDoubaoConversation(webview.getURL(),conversationUrl)) throw new Error('原会话已改变');
-          const turn = await observeBoundTurn(webview, task, conversationUrl);
+          const turn = await observeBoundTurn(webview, task, conversationUrl, (): boolean =>
+            !previewRequested && stillOwned() && !observationController.signal.aborted);
+          if (turn.previewIndex !== undefined) previewRequested = true;
           if (!stillOwned()) return;
           if (turn.state === 'completed' && turn.url) {
             outputs = normalizeVideoUrls([turn.url]);
@@ -606,7 +614,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
             misses = 0;
             const next = turn.state === 'confirmation' ? 'waiting_generation_confirmation' : 'generating';
             if (stage !== next) {
-              const text = next === 'generating' ? '已收到生成回执，正在观察原会话' : '请在原会话人工确认，工作室将继续只读跟踪';
+              const text = next === 'generating' ? '正在跟踪原会话的生成进度' : '等待原会话确认生成参数';
               const ok = await useTaskStore.getState().updateTaskRuntime(taskId, {
                 status: next, result: text,
                 errorInfo: next === 'generating' ? null : { code: 'generation_confirmation_required', message: text, recoverable: true, detectedAt: new Date().toISOString() },
@@ -615,6 +623,26 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
               if (!ok) throw new Error('观察状态写入失败');
               stage = next;
             }
+            if (canReply && next === 'waiting_generation_confirmation') {
+              canReply = false;
+              const current = useTaskStore.getState().tasks.find(item => item.id === taskId);
+              const owned = (): boolean => stillOwned() && !observationController.signal.aborted &&
+                useTaskStore.getState().tasks.find(item => item.id === taskId)?.status === 'waiting_generation_confirmation' &&
+                useAccountStore.getState().selectedAccountId === accountId;
+              if (current && owned()) {
+                const reply = await replyToGenerationCard(webview,current,owned,async (at: string): Promise<boolean> =>
+                  owned() && await useTaskStore.getState().updateTaskRuntime(taskId,{
+                    runtime:{runId,generationReplyIntentAt:at,message:'已登记本次生成确认，禁止重复发送'},
+                  }));
+                if (reply === 'sent' && stillOwned()) {
+                  await useTaskStore.getState().updateTaskRuntime(taskId,{
+                    runtime:{runId,generationReplyObservedAt:new Date().toISOString(),message:'原会话已回读确认回复'},
+                  });
+                }
+                if (reply === 'uncertain') throw new Error('确认回复结果不确定，禁止补发');
+              }
+            }
+            if (next === 'generating') canReply = false;
           }
           await new Promise(resolve => setTimeout(resolve, 3000));
         }
@@ -2205,7 +2233,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({
       await automationEngine.release(taskId);
       const pausedTask = useTaskStore.getState().tasks.find(t => t.id === taskId);
       if (pausedTask?.status === 'waiting_generation_confirmation' && pausedTask.runtime?.acceptanceObservation?.outcome === 'observing') {
-        window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId } }));
+        window.dispatchEvent(new CustomEvent('reconcile-task-submission', { detail: { taskId, confirmGeneration:freeOnly } }));
       }
       setTimeout(() => useTaskStore.getState().processQueue(), 0);
     }
