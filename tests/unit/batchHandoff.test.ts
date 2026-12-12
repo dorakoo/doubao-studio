@@ -16,8 +16,8 @@ import { resolveVideoArtifactInTurn } from '../../src/utils/turnObservation';
 import { handleControlCommand } from '../../src/control/handleControlCommand';
 import { createAcceptedObservationBinding } from '../../src/utils/acceptedObservation';
 
-async function layout(kind: string): Promise<{ log: string[]; result: EntryReport }> {
-  let now = 0, closed = false, selected = false, opened = false;
+async function layout(kind: string, verifyOnly = false): Promise<{ log: string[]; result: EntryReport }> {
+  let now = 0, closed = false, selected = verifyOnly, opened = false;
   const log: string[] = [];
   const make = (innerText: string, action = '') => ({
     innerText, closest: () => null, contains: () => true,
@@ -49,14 +49,24 @@ async function layout(kind: string): Promise<{ log: string[]; result: EntryRepor
     },
   };
   const unbound = {...trigger, getAttribute: (): null => null};
+  const badgeText = kind === 'badge-image' ? '图片生成' : '视频生成';
+  const childBadge = {...make(badgeText,'exit'),contains: (): boolean => false};
+  const outerBadge = {...make(badgeText,'exit'),contains: (node: unknown): boolean =>
+    node === childBadge && kind !== 'badge-duplicate'};
   const heading = make('下载电脑版');
   const promo = { ...make(kind === 'fee' ? '下载电脑版 使用完整功能 付费' : '下载电脑版 使用完整功能 下次提醒我'),
     offsetParent: null, querySelectorAll: (s: string) => s.startsWith('h1') ? [heading] : [make('下载电脑版','download'),make('下次提醒我','snooze')] };
   const root = { ...make(''), contains: (node: unknown): boolean => node !== outer, querySelectorAll: (sel: string) => {
     if (sel.startsWith('textarea')) return [make('')];
-    if (sel.startsWith('[data-testid')) return selected ? [tab] : [];
+    if (sel === '[data-testid="skill_input_exit_button"]') {
+      return selected && kind.startsWith('badge') ? [outerBadge,childBadge] : [];
+    }
+    if (sel.startsWith('[data-testid')) return selected && !kind.startsWith('badge') ? [tab] : [];
     if (sel.startsWith('[data-valid')) return kind === 'menu' ? [trigger] : kind.startsWith('skill') ? [unbound] : [];
-    if (sel.includes('video-model') || sel.includes('creation-params')) return selected && kind !== 'missing-controls' ? [make('')] : [];
+    if (sel.includes('video-model') || sel.includes('creation-params')) {
+      if (kind === 'badge-incomplete' && sel.includes('creation-params')) return [];
+      return selected && kind !== 'missing-controls' ? [make('')] : [];
+    }
     if (sel.startsWith('button')) {
       if (kind.startsWith('skill')) {
         if (now < 600) return [question];
@@ -79,7 +89,7 @@ async function layout(kind: string): Promise<{ log: string[]; result: EntryRepor
       return [];
     },
   };
-  const result: EntryReport = await runInNewContext(composerProgram('video',false), {
+  const result: EntryReport = await runInNewContext(composerProgram('video',verifyOnly), {
     document, window: { getComputedStyle: () => ({ display:'block',visibility:'visible' }) },
     Date:{now:() => now}, setTimeout: (cb: () => void, delay: number) => { now += delay; cb(); },
   }, {timeout:1000});
@@ -95,11 +105,18 @@ describe('批量入口全程点击轨迹', () => {
     ['skill-outer',['entry'],'ready'],['skill-inside',[],'entry_missing'],
     ['skill-more',[],'entry_missing'],['skill-no-bar',[],'entry_missing'],
     ['skill-duplicate',[],'ambiguous_entry'],
+    ['badge-nested',['entry'],'ready'],['badge-incomplete',['entry'],'controls_missing'],
+    ['badge-image',['entry'],'controls_missing'],['badge-duplicate',['entry'],'ambiguous_mode'],
   ] as const)('%s', async (name,clicks,reason) => {
     const {log,result} = await layout(name);
     expect(log).toEqual(clicks);
     expect(result.reason).toBe(reason);
     expect(result.ok).toBe(reason === 'ready');
+  });
+  it('已在新版视频模式时只读回查，不点击退出按钮', async () => {
+    const {log,result} = await layout('badge-nested',true);
+    expect(log).toEqual([]);
+    expect(result.ok).toBe(true);
   });
 });
 

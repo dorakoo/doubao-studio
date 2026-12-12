@@ -97,11 +97,16 @@ export function composerProgram(mode: 'video' | 'image', verifyOnly: boolean): s
       if (roots.length > 1) return report(false,'ambiguous_composer');
       root = roots[0];
       if (!root) { await sleep(200); continue; }
-      const active = all(root,'[data-testid="chat_input_action_mode"],[aria-selected="true"],[aria-pressed="true"],[data-valid-btn="mode-select-action-btn"]').some(exact);
+      // 技能栏新版会把同一个退出按钮嵌套渲染两次。仅用它确认模式，不点击退出。
+      const markers = video ? all(root,'[data-testid="skill_input_exit_button"]') : [];
+      const skills = markers.filter(e => !markers.some(parent => parent !== e && parent.contains(e)));
+      if (skills.length > 1) return report(false,'ambiguous_mode');
+      const active = skills.length ? markers.every(exact) :
+        all(root,'[data-testid="chat_input_action_mode"],[aria-selected="true"],[aria-pressed="true"],[data-valid-btn="mode-select-action-btn"]').some(exact);
       const ready = active && (!video || (all(root,'[data-input-engine-actionbar-control-key="video-model"]').length === 1 &&
         all(root,'[data-creation-params-panel-id]').length === 1));
       if (ready) return report(true,'ready');
-      if (verifyOnly || active) { state = 'controls'; await sleep(200); continue; }
+      if (verifyOnly || active || skills.length) { state = 'controls'; await sleep(200); continue; }
       if (state === 'entry') {
         const entries = all(root,'button,[role="button"],[role="tab"]').filter(e => {
           if (!exact(e) || e.closest('[role="menu"],[role="listbox"]')) return false;
